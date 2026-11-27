@@ -1,12 +1,23 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Navbar from '../components/Navbar.jsx';
 import Footer from '../components/Footer.jsx';
 import Loader from '../components/Loader.jsx';
+import FreelancerHub from '../components/FreelancerHub.jsx';
 import { AreaChart } from '../components/tremor/AreaChart.jsx';
 import { ProgressBar } from '../components/tremor/ProgressBar.jsx';
 import { CategoryBar } from '../components/tremor/CategoryBar.jsx';
 import creativeBgImg from '../assets/creative-bg.jpg';
+import {
+  INITIAL_CLIENTS,
+  INITIAL_GOALS,
+  INITIAL_TRANSACTIONS,
+  MOMO_SAMPLE_ALERTS,
+  loadStore,
+  parseMoMoSms,
+  parseVoiceNote,
+  saveStore,
+} from '../utils/freelancerFeatures.js';
 
 const INITIAL_INCOMES = [
   { id: 1, month: 'Jun', amount: 3200, source: 'Creative Project', type: 'lean' },
@@ -25,61 +36,326 @@ const INITIAL_COMMITMENTS = [
 ];
 
 const QUICK_PRESETS = [
-  { label: 'Makola Trade Day', amount: '1850', source: 'Weekly Trade Sales' },
-  { label: 'Brand Campaign', amount: '4800', source: 'Creative Retainer' },
-  { label: 'Quarterly Bonus', amount: '6400', source: 'Commission Payout' },
+  { label: 'MTN MoMo (1,500)', amount: '1500', source: 'MTN MoMo', note: 'Website design deposit' },
+  { label: 'Brand Campaign', amount: '4800', source: 'Creative Retainer', note: 'Monthly retainer payout' },
+  { label: 'Quarterly Bonus', amount: '6400', source: 'Commission Payout', note: 'Q4 sales milestone' },
 ];
 
 export default function DashboardPage() {
-  const [incomes, setIncomes] = useState(INITIAL_INCOMES);
+  const saved = loadStore();
+
+  const [incomes, setIncomes] = useState(saved?.incomes || INITIAL_INCOMES);
   const [commitments] = useState(INITIAL_COMMITMENTS);
+  const [clients, setClients] = useState(saved?.clients || INITIAL_CLIENTS);
+  const [goals, setGoals] = useState(saved?.goals || INITIAL_GOALS);
+  const [transactions, setTransactions] = useState(saved?.transactions || INITIAL_TRANSACTIONS);
 
-  // Form State
+  // Offline / Lite Mode & Sync Queue
+  const [isOfflineMode, setIsOfflineMode] = useState(!navigator.onLine);
+  const [pendingSyncCount, setPendingSyncCount] = useState(saved?.pendingSyncCount || 0);
+  const [showLiteModal, setShowLiteModal] = useState(false);
+
+  // Weekly Check-In System
+  const [checkInChannel, setCheckInChannel] = useState(saved?.checkInChannel || 'WhatsApp');
+  const [checkInStatus, setCheckInStatus] = useState('pending'); // 'pending' | 'answered'
+
+  // Logger Mode & Form State
+  const [logMode, setLogMode] = useState('income'); // 'income' | 'expense'
   const [newAmount, setNewAmount] = useState('4800');
-  const [newSource, setNewSource] = useState('Freelance Project');
+  const [newSource, setNewSource] = useState('MTN MoMo');
+  const [newClient, setNewClient] = useState(INITIAL_CLIENTS[0].name);
+  const [newNote, setNewNote] = useState('');
+  const [isBusinessExpense, setIsBusinessExpense] = useState(true);
   const [newDate, setNewDate] = useState('Today');
+  const [isCalculating, setIsCalculating] = useState(false);
 
-  // Sliders (% weights)
+  // MoMo SMS Parser State
+  const [showSmsParser, setShowSmsParser] = useState(false);
+  const [smsInput, setSmsInput] = useState('');
+  const [detectedMomo, setDetectedMomo] = useState(null);
+
+  // Voice-to-Text State
+  const [isListening, setIsListening] = useState(false);
+  const [voiceFeedback, setVoiceFeedback] = useState('');
+  const amountInputRef = useRef(null);
+
+  // Dual-Mode Allocations: 'flexible' (%) vs 'fixed' (locked GH₵)
+  const [allocationMode, setAllocationMode] = useState(saved?.allocationMode || 'flexible');
   const [commitmentsWeight, setCommitmentsWeight] = useState(30);
   const [essentialsWeight, setEssentialsWeight] = useState(30);
   const [savingsWeight, setSavingsWeight] = useState(25);
   const [flexibilityWeight, setFlexibilityWeight] = useState(15);
-  const [isCalculating, setIsCalculating] = useState(false);
+
+  const [fixedAmounts, setFixedAmounts] = useState(
+    saved?.fixedAmounts || {
+      commitments: 500,
+      essentials: 650,
+      savings: 400,
+    }
+  );
+  const [fixedPaidStatus, setFixedPaidStatus] = useState(
+    saved?.fixedPaidStatus || {
+      commitments: false,
+      essentials: false,
+      savings: false,
+    }
+  );
+
+  // Feast or Famine ("Dry Season") Buffer Rule
+  const [drySeasonThreshold, setDrySeasonThreshold] = useState(saved?.drySeasonThreshold ?? 2500);
+  const [drySeasonPercent, setDrySeasonPercent] = useState(saved?.drySeasonPercent ?? 15);
+  const [drySeasonFund, setDrySeasonFund] = useState(saved?.drySeasonFund ?? 3450);
+  const [showDrySeasonEditor, setShowDrySeasonEditor] = useState(false);
+
+  // Tax Rate
+  const [taxRate, setTaxRate] = useState(saved?.taxRate ?? 5);
+
+  // Persist to localStorage (Offline-first)
+  useEffect(() => {
+    saveStore({
+      incomes,
+      clients,
+      goals,
+      transactions,
+      pendingSyncCount,
+      checkInChannel,
+      allocationMode,
+      fixedAmounts,
+      fixedPaidStatus,
+      drySeasonThreshold,
+      drySeasonPercent,
+      drySeasonFund,
+      taxRate,
+    });
+  }, [
+    incomes,
+    clients,
+    goals,
+    transactions,
+    pendingSyncCount,
+    checkInChannel,
+    allocationMode,
+    fixedAmounts,
+    fixedPaidStatus,
+    drySeasonThreshold,
+    drySeasonPercent,
+    drySeasonFund,
+    taxRate,
+  ]);
+
+  // Listen to browser online/offline events
+  useEffect(() => {
+    const goOnline = () => {
+      setIsOfflineMode(false);
+      setPendingSyncCount(0);
+    };
+    const goOffline = () => setIsOfflineMode(true);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
 
   const parsedAmount = Math.max(0, parseFloat(newAmount) || 0);
 
-  // Calculations based on 3-step allocation engine
-  const allocatedCommitments = Math.round(parsedAmount * (commitmentsWeight / 100));
-  const allocatedEssentials = Math.round(parsedAmount * (essentialsWeight / 100));
-  const allocatedSavings = Math.round(parsedAmount * (savingsWeight / 100));
-  const allocatedFlexibility = Math.round(parsedAmount * (flexibilityWeight / 100));
+  // Dual-Mode Allocation Calculations
+  const allocatedCommitments =
+    allocationMode === 'flexible'
+      ? Math.round(parsedAmount * (commitmentsWeight / 100))
+      : fixedAmounts.commitments;
+  const allocatedEssentials =
+    allocationMode === 'flexible'
+      ? Math.round(parsedAmount * (essentialsWeight / 100))
+      : fixedAmounts.essentials;
+  const allocatedSavings =
+    allocationMode === 'flexible'
+      ? Math.round(parsedAmount * (savingsWeight / 100))
+      : fixedAmounts.savings;
+
+  const fixedLockedTotal =
+    allocationMode === 'fixed'
+      ? (fixedPaidStatus.commitments ? 0 : fixedAmounts.commitments) +
+        (fixedPaidStatus.essentials ? 0 : fixedAmounts.essentials) +
+        (fixedPaidStatus.savings ? 0 : fixedAmounts.savings)
+      : allocatedCommitments + allocatedEssentials + allocatedSavings;
+
+  const allocatedFlexibility =
+    allocationMode === 'flexible'
+      ? Math.round(parsedAmount * (flexibilityWeight / 100))
+      : Math.max(0, parsedAmount - fixedLockedTotal);
+
+  // Tax & Business Expenses
+  const businessExpensesTotal = transactions
+    .filter((t) => t.type === 'expense' && t.isBusinessExpense)
+    .reduce((acc, t) => acc + t.amount, 0);
+  const taxReserveTotal = Math.round(parsedAmount * (taxRate / 100));
+
+  // Dry Season Auto-Sweep Preview
+  const drySeasonSweep =
+    parsedAmount > drySeasonThreshold
+      ? Math.round(parsedAmount * (drySeasonPercent / 100))
+      : 0;
+
+  // "Safe to Spend" Number = Current inflow/balance minus locked fixed allocations, dry season sweep, and tax reserve
+  const safeToSpend = Math.max(
+    0,
+    parsedAmount - fixedLockedTotal - drySeasonSweep - taxReserveTotal
+  );
 
   // Volatility metrics
   const totalAmount = incomes.reduce((acc, curr) => acc + curr.amount, 0);
   const averageMonth = Math.round(totalAmount / incomes.length);
   const lowestMonth = Math.min(...incomes.map((i) => i.amount));
-  const highestMonth = Math.max(...incomes.map((i) => i.amount));
   const currentInflow = incomes[incomes.length - 1].amount;
   const isGoodMonth = currentInflow >= averageMonth;
 
-  const handleLogIncome = (e) => {
+  const handleLogEvent = (e) => {
     e.preventDefault();
     if (!parsedAmount) return;
     setIsCalculating(true);
 
     setTimeout(() => {
-      const monthNames = ['Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May'];
-      const nextMonth = monthNames[incomes.length % monthNames.length];
-      const newEntry = {
-        id: Date.now(),
-        month: nextMonth,
+      if (logMode === 'income') {
+        const monthNames = ['Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May'];
+        const nextMonth = monthNames[incomes.length % monthNames.length];
+        const newEntry = {
+          id: Date.now(),
+          month: nextMonth,
+          amount: parsedAmount,
+          source: newSource,
+          type: parsedAmount >= averageMonth ? 'good' : 'lean',
+        };
+        setIncomes((prev) => [...prev.slice(1), newEntry]);
+
+        // Update Dry Season Fund if above threshold
+        if (parsedAmount > drySeasonThreshold) {
+          const sweep = Math.round(parsedAmount * (drySeasonPercent / 100));
+          setDrySeasonFund((prev) => prev + sweep);
+        }
+
+        // Update Client Tracker
+        if (newClient) {
+          setClients((prev) =>
+            prev.map((c) =>
+              c.name === newClient
+                ? {
+                    ...c,
+                    totalPaid: c.totalPaid + parsedAmount,
+                    paymentsCount: c.paymentsCount + 1,
+                    lastPaid: 'Just now',
+                  }
+                : c
+            )
+          );
+        }
+      }
+
+      // Add Transaction Note Entry
+      const tx = {
+        id: `tx-${Date.now()}`,
+        type: logMode,
         amount: parsedAmount,
         source: newSource,
-        type: parsedAmount >= averageMonth ? 'good' : 'lean',
+        client: logMode === 'income' ? newClient : '',
+        note: newNote.trim() || (logMode === 'income' ? `${newSource} inflow` : 'Logged expense'),
+        date: newDate || 'Today',
+        isBusinessExpense: logMode === 'expense' ? isBusinessExpense : false,
       };
-      setIncomes((prev) => [...prev.slice(1), newEntry]);
+      setTransactions((prev) => [tx, ...prev]);
+
+      if (isOfflineMode) {
+        setPendingSyncCount((c) => c + 1);
+      }
+
+      setNewNote('');
+      setDetectedMomo(null);
+      setCheckInStatus('answered');
       setIsCalculating(false);
-    }, 550);
+    }, 350);
+  };
+
+  // MoMo SMS Detection Handler
+  const handleParseSms = (textToParse) => {
+    const parsed = parseMoMoSms(textToParse);
+    if (parsed) {
+      setDetectedMomo(parsed);
+      setLogMode('income');
+      setNewAmount(String(parsed.amount));
+      setNewSource(parsed.network);
+      setNewNote(parsed.note);
+    }
+  };
+
+  // Voice-to-Text Handler (Web Speech API)
+  const handleVoiceInput = () => {
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      // Graceful demo fallback for unsupported browsers
+      const demo = 'Received 500 from John for the flyer';
+      const parsed = parseVoiceNote(demo);
+      setNewNote(parsed.note);
+      if (parsed.amount) setNewAmount(String(parsed.amount));
+      setVoiceFeedback('Voice demo filled (Speech API not supported in this browser).');
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'en-GH';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    setIsListening(true);
+    setVoiceFeedback('Listening... say e.g. "Received 500 from John for the flyer"');
+
+    recognition.onresult = (event) => {
+      const transcript = event.results[0][0].transcript;
+      const parsed = parseVoiceNote(transcript);
+      setNewNote(parsed.note);
+      if (parsed.amount) setNewAmount(String(parsed.amount));
+      if (parsed.isExpense) setLogMode('expense');
+      setVoiceFeedback(`Captured: "${transcript}"`);
+      setIsListening(false);
+    };
+
+    recognition.onerror = () => {
+      setVoiceFeedback('Could not capture audio. Please try again or type your note.');
+      setIsListening(false);
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    recognition.start();
+  };
+
+  const handleAddClient = (name) => {
+    const created = {
+      id: `c-${Date.now()}`,
+      name,
+      totalPaid: 0,
+      paymentsCount: 0,
+      lastPaid: 'New',
+    };
+    setClients((prev) => [created, ...prev]);
+    setNewClient(name);
+  };
+
+  const handleFundGoal = (goalId, amount) => {
+    setGoals((prev) =>
+      prev.map((g) => (g.id === goalId ? { ...g, saved: g.saved + amount } : g))
+    );
+  };
+
+  const handleAddGoal = (name, target) => {
+    setGoals((prev) => [
+      ...prev,
+      { id: `g-${Date.now()}`, name, saved: 0, target, category: 'Custom' },
+    ]);
   };
 
   return (
@@ -87,15 +363,119 @@ export default function DashboardPage() {
       <Navbar />
 
       <main className="flex-1 w-full">
+        {/* Offline / Lite Mode + Weekly Check-In Strip */}
+        <section className="w-full bg-[#F7F8FA] border-b border-neutral-200">
+          <div className="mx-auto max-w-[1360px] px-6 sm:px-10 lg:px-16 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            {/* Weekly Check-In System */}
+            <div className="flex flex-wrap items-center gap-3 text-[13px]">
+              <span className="font-bold text-[#191C1F]">
+                Weekly {checkInChannel} Check-In:
+              </span>
+              <span className="text-[#5A6068]">
+                {checkInStatus === 'answered'
+                  ? 'Allocation updated for this week.'
+                  : '“Did you receive any money this week? Let’s allocate it.”'}
+              </span>
+              {checkInStatus === 'pending' && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => amountInputRef.current?.focus()}
+                    className="bg-[#191C1F] text-white px-3 py-1 text-[12px] font-semibold cursor-pointer hover:bg-[#2E3338]"
+                  >
+                    Yes, Log Now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCheckInStatus('answered')}
+                    className="bg-white border border-neutral-300 text-[#191C1F] px-3 py-1 text-[12px] font-semibold cursor-pointer hover:bg-neutral-100"
+                  >
+                    Quiet Week
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setCheckInChannel((c) => (c === 'WhatsApp' ? 'SMS' : 'WhatsApp'))
+                }
+                className="text-[12px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+              >
+                Switch to {checkInChannel === 'WhatsApp' ? 'SMS' : 'WhatsApp'}
+              </button>
+            </div>
+
+            {/* Offline Mode & USSD Lite Controls */}
+            <div className="flex flex-wrap items-center gap-3 text-[12px]">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !isOfflineMode;
+                  setIsOfflineMode(next);
+                  if (!next) setPendingSyncCount(0);
+                }}
+                className={`inline-flex items-center gap-2 px-3 py-1 font-semibold cursor-pointer ${
+                  isOfflineMode
+                    ? 'bg-amber-100 text-amber-900'
+                    : 'bg-white border border-neutral-200 text-[#191C1F]'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    isOfflineMode ? 'bg-amber-600' : 'bg-[#059669]'
+                  }`}
+                />
+                <span>
+                  {isOfflineMode
+                    ? `Offline Mode (${pendingSyncCount} queued locally)`
+                    : 'Online · Auto-Synced'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowLiteModal((v) => !v)}
+                className="bg-white border border-neutral-200 px-3 py-1 font-semibold text-[#191C1F] hover:bg-neutral-100 cursor-pointer"
+              >
+                USSD / WhatsApp Lite
+              </button>
+            </div>
+          </div>
+
+          {/* Expandable USSD & WhatsApp Lite Info */}
+          {showLiteModal && (
+            <div className="mx-auto max-w-[1360px] px-6 sm:px-10 lg:px-16 pb-4">
+              <div className="bg-white border border-neutral-200 p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-[13px]">
+                <div>
+                  <span className="font-bold text-[#191C1F] block">
+                    Zero-Data USSD Mode: Dial *714*22#
+                  </span>
+                  <span className="text-[#5A6068]">
+                    Log MoMo inflows, check your Safe-to-Spend balance, or lock rent without mobile data.
+                  </span>
+                </div>
+                <div>
+                  <span className="font-bold text-[#191C1F] block">
+                    WhatsApp Bot (+233 50 000 4411)
+                  </span>
+                  <span className="text-[#5A6068]">
+                    Forward any MTN, Telecel, or AT MoMo alert or send a voice note to auto-allocate.
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
         {/* Section 1: Editorial Header & 4 Tonal KPI Cards */}
-        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 pt-12 sm:pt-16 pb-12">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-8 pb-10">
+        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 pt-10 sm:pt-14 pb-10">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-8 pb-8">
             <div className="max-w-[740px]">
-              <h1 className="mt-3 font-display text-[38px] sm:text-[52px] lg:text-[60px] font-bold leading-[1.04] tracking-[-0.03em] text-[#191C1F]">
+              <h1 className="font-display text-[36px] sm:text-[50px] lg:text-[58px] font-bold leading-[1.04] tracking-[-0.03em] text-[#191C1F]">
                 Your income arrives in waves. Your plan adapts instantly.
               </h1>
-              <p className="mt-4 font-sans text-[16px] sm:text-[18px] leading-[1.55] text-[#5A6068] max-w-[600px]">
-                Log every cash-flow event as it lands. LifeFlex weighs obligations due soonest, baseline living, and your Old Mutual protection buffer automatically.
+              <p className="mt-4 font-sans text-[16px] sm:text-[18px] leading-[1.55] text-[#5A6068] max-w-[620px]">
+                Built for Ghanaian freelancers: parse MoMo alerts, lock rent bills, protect your Dry Season fund, and know your exact Safe-to-Spend number.
               </p>
             </div>
 
@@ -117,9 +497,30 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          {/* 4 Minimal Tonal KPI Cards (Revolut Reference Style) */}
+          {/* 4 Minimal Tonal KPI Cards (Sharp Rectangles) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-            <div className="rounded-[24px] bg-[#F7F8FA] p-6 sm:p-7 flex flex-col justify-between min-h-[156px]">
+            {/* E. Safe to Spend — Big Green Number */}
+            <div className="rounded-none bg-[#ECFDF5] border-t-4 border-[#059669] p-6 sm:p-7 flex flex-col justify-between min-h-[168px]">
+              <div className="flex items-center justify-between">
+                <span className="text-[13px] font-semibold text-[#065F46]">
+                  Safe to Spend
+                </span>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#059669]">
+                  Guilt-Free
+                </span>
+              </div>
+              <div>
+                <div className="font-display text-[34px] font-bold tracking-[-0.02em] text-[#059669] tabular-nums">
+                  GH₵ {safeToSpend.toLocaleString()}
+                </div>
+                <span className="text-[12px] text-[#065F46]/80 mt-1 block">
+                  After fixed bills, Dry Season &amp; tax
+                </span>
+              </div>
+            </div>
+
+            {/* 6-Month Avg */}
+            <div className="rounded-none bg-[#F7F8FA] p-6 sm:p-7 flex flex-col justify-between min-h-[168px]">
               <span className="text-[13px] font-medium text-[#5A6068]">
                 6-month average inflow
               </span>
@@ -128,61 +529,92 @@ export default function DashboardPage() {
                   GH₵ {averageMonth.toLocaleString()}
                 </div>
                 <span className="text-[12px] text-[#7A8189] mt-1 block">
-                  Rolling baseline reference
+                  Lowest lean month: GH₵ {lowestMonth.toLocaleString()}
                 </span>
               </div>
             </div>
 
-            <div className="rounded-[24px] bg-[#F7F8FA] p-6 sm:p-7 flex flex-col justify-between min-h-[156px]">
+            {/* A. Feast or Famine "Dry Season" Buffer */}
+            <div className="rounded-none bg-[#F0F4FA] p-6 sm:p-7 flex flex-col justify-between min-h-[168px]">
+              <div className="flex items-center justify-between">
+                <span className="text-[13px] font-medium text-[#0F2942]">
+                  Dry Season Buffer
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowDrySeasonEditor((v) => !v)}
+                  className="text-[11px] font-bold text-[#1D4ED8] hover:underline cursor-pointer"
+                >
+                  {showDrySeasonEditor ? 'Done' : 'Edit Rule'}
+                </button>
+              </div>
+              <div>
+                <div className="font-display text-[32px] font-bold tracking-[-0.02em] text-[#0F2942] tabular-nums mb-1.5">
+                  GH₵ {drySeasonFund.toLocaleString()}
+                </div>
+                <span className="text-[11.5px] text-[#3B5570] block mb-2">
+                  Rule: &gt; GH₵ {drySeasonThreshold.toLocaleString()} → sweep {drySeasonPercent}%
+                </span>
+                <ProgressBar value={drySeasonFund} max={6000} color="bg-[#1D4ED8]" />
+              </div>
+            </div>
+
+            {/* D. Tax & Business Expense Bucket */}
+            <div className="rounded-none bg-[#F7F8FA] p-6 sm:p-7 flex flex-col justify-between min-h-[168px]">
               <span className="text-[13px] font-medium text-[#5A6068]">
-                Lowest lean month
+                Tax &amp; Business Bucket
               </span>
               <div>
                 <div className="font-display text-[32px] font-bold tracking-[-0.02em] text-[#191C1F] tabular-nums">
-                  GH₵ {lowestMonth.toLocaleString()}
+                  GH₵ {taxReserveTotal.toLocaleString()}
                 </div>
                 <span className="text-[12px] text-[#7A8189] mt-1 block">
-                  Survival floor benchmark
+                  {taxRate}% tax reserve · GH₵ {businessExpensesTotal.toLocaleString()} biz costs
                 </span>
-              </div>
-            </div>
-
-            <div className="rounded-[24px] bg-[#F7F8FA] p-6 sm:p-7 flex flex-col justify-between min-h-[156px]">
-              <span className="text-[13px] font-medium text-[#5A6068]">
-                Peak surplus period
-              </span>
-              <div>
-                <div className="font-display text-[32px] font-bold tracking-[-0.02em] text-[#1D4ED8] tabular-nums">
-                  GH₵ {highestMonth.toLocaleString()}
-                </div>
-                <span className="text-[12px] text-[#7A8189] mt-1 block">
-                  Buffer-weighted month
-                </span>
-              </div>
-            </div>
-
-            <div className="rounded-[24px] bg-[#F0F4FA] p-6 sm:p-7 flex flex-col justify-between min-h-[156px]">
-              <div className="flex items-center justify-between">
-                <span className="text-[13px] font-medium text-[#0F2942]">
-                  Old Mutual buffer vault
-                </span>
-                <span className="text-[12px] font-bold text-[#1D4ED8]">69%</span>
-              </div>
-              <div>
-                <div className="font-display text-[32px] font-bold tracking-[-0.02em] text-[#0F2942] tabular-nums mb-2">
-                  GH₵ 3,450
-                </div>
-                <ProgressBar value={3450} max={5000} color="bg-[#1D4ED8]" />
               </div>
             </div>
           </div>
+
+          {/* Inline Dry Season Rule Editor */}
+          {showDrySeasonEditor && (
+            <div className="mt-4 bg-[#F0F4FA] p-5 grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+              <div>
+                <label className="text-[12px] font-semibold text-[#0F2942] block mb-1">
+                  When inflow exceeds (GH₵)
+                </label>
+                <input
+                  type="number"
+                  value={drySeasonThreshold}
+                  onChange={(e) => setDrySeasonThreshold(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full rounded-none bg-white px-3 py-2 text-[14px] font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="text-[12px] font-semibold text-[#0F2942] block mb-1">
+                  Sweep % into Dry Season Fund
+                </label>
+                <input
+                  type="number"
+                  min="5"
+                  max="40"
+                  value={drySeasonPercent}
+                  onChange={(e) => setDrySeasonPercent(Math.min(40, Math.max(0, Number(e.target.value) || 0)))}
+                  className="w-full rounded-none bg-white px-3 py-2 text-[14px] font-bold tabular-nums"
+                />
+              </div>
+              <div className="text-[13px] text-[#0F2942]">
+                On your current GH₵ {parsedAmount.toLocaleString()} inflow,{' '}
+                <strong>GH₵ {drySeasonSweep.toLocaleString()}</strong> auto-sweeps to your Dry Season buffer.
+              </div>
+            </div>
+          )}
         </section>
 
-        {/* Section 2: Asymmetric Split — Volatility Chart + Event Logger */}
-        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 py-8">
+        {/* Section 2: Asymmetric Split — Volatility Chart + Smart Logger (MoMo SMS, Voice, Notes, Client, Biz Expense) */}
+        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 py-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
             {/* Left 7 Cols: 6-Month Income History Chart */}
-            <div className="lg:col-span-7 rounded-[28px] bg-[#F7F8FA] p-7 sm:p-9 flex flex-col justify-between">
+            <div className="lg:col-span-7 rounded-none bg-[#F7F8FA] p-7 sm:p-9 flex flex-col justify-between">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
                 <div>
                   <h2 className="font-display text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] text-[#191C1F]">
@@ -208,86 +640,235 @@ export default function DashboardPage() {
               />
             </div>
 
-            {/* Right 5 Cols: Log Income Event */}
-            <div className="lg:col-span-5 rounded-[28px] bg-[#F0F4FA] p-7 sm:p-9 flex flex-col justify-between">
+            {/* Right 5 Cols: Smart Log Income / Expense Event */}
+            <div className="lg:col-span-5 rounded-none bg-[#F0F4FA] p-7 sm:p-9 flex flex-col justify-between">
               <div>
-                <h2 className="font-display text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] text-[#191C1F]">
-                  Log an income event
-                </h2>
-                <p className="text-[14px] text-[#5A6068] mt-1.5 mb-5">
-                  Try a preset or enter a custom payout to recalculate your split.
-                </p>
-
-                {/* Quick Presets */}
-                <div className="flex flex-wrap gap-2 mb-5">
-                  {QUICK_PRESETS.map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => {
-                        setNewAmount(preset.amount);
-                        setNewSource(preset.source);
-                      }}
-                      className="rounded-full bg-white px-3 py-1.5 text-[12px] font-medium text-[#191C1F] hover:bg-[#191C1F] hover:text-white transition-colors cursor-pointer"
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <h2 className="font-display text-[22px] sm:text-[26px] font-bold tracking-[-0.02em] text-[#191C1F]">
+                    Log money in or out
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setShowSmsParser((v) => !v)}
+                    className="bg-white px-3 py-1.5 text-[11.5px] font-bold text-[#1D4ED8] hover:bg-[#1D4ED8] hover:text-white transition-colors cursor-pointer"
+                  >
+                    {showSmsParser ? 'Close MoMo SMS' : 'MoMo SMS Parser'}
+                  </button>
                 </div>
 
-                <form onSubmit={handleLogIncome} className="flex flex-col gap-4">
+                {/* Log Mode Toggle: Income vs Expense */}
+                <div className="grid grid-cols-2 gap-2 mb-4">
+                  <button
+                    type="button"
+                    onClick={() => setLogMode('income')}
+                    className={`py-2 text-[13px] font-semibold cursor-pointer ${
+                      logMode === 'income'
+                        ? 'bg-[#191C1F] text-white'
+                        : 'bg-white text-[#5A6068]'
+                    }`}
+                  >
+                    + Log Income
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLogMode('expense')}
+                    className={`py-2 text-[13px] font-semibold cursor-pointer ${
+                      logMode === 'expense'
+                        ? 'bg-[#191C1F] text-white'
+                        : 'bg-white text-[#5A6068]'
+                    }`}
+                  >
+                    - Log Expense
+                  </button>
+                </div>
+
+                {/* C. MoMo SMS Parser Drawer */}
+                {showSmsParser && (
+                  <div className="mb-4 bg-white p-4 border-l-4 border-[#1D4ED8]">
+                    <div className="text-[12px] font-bold text-[#191C1F] mb-2">
+                      Simulate or paste MTN / Telecel / AT MoMo SMS:
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 mb-2.5">
+                      {MOMO_SAMPLE_ALERTS.map((sample) => (
+                        <button
+                          key={sample.network}
+                          type="button"
+                          onClick={() => {
+                            setSmsInput(sample.sms);
+                            handleParseSms(sample.sms);
+                          }}
+                          className="bg-[#F0F4FA] px-2.5 py-1 text-[11px] font-semibold text-[#0F2942] hover:bg-[#1D4ED8] hover:text-white cursor-pointer"
+                        >
+                          {sample.network}
+                        </button>
+                      ))}
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={smsInput}
+                      onChange={(e) => {
+                        setSmsInput(e.target.value);
+                        handleParseSms(e.target.value);
+                      }}
+                      placeholder="Paste MoMo alert SMS here..."
+                      className="w-full rounded-none bg-[#F7F8FA] p-2.5 text-[12px] text-[#191C1F] focus:outline-none"
+                    />
+                    {detectedMomo && (
+                      <div className="mt-2 bg-[#ECFDF5] p-2.5 text-[12px] text-[#065F46] font-semibold">
+                        Payment detected! GH₵ {detectedMomo.amount.toLocaleString()} ({detectedMomo.network}) — Ready to allocate below.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Quick Presets (when logging income) */}
+                {logMode === 'income' && (
+                  <div className="flex flex-wrap gap-2 mb-4">
+                    {QUICK_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setNewAmount(preset.amount);
+                          setNewSource(preset.source);
+                          setNewNote(preset.note);
+                        }}
+                        className="rounded-full bg-white px-3 py-1 text-[11.5px] font-medium text-[#191C1F] hover:bg-[#191C1F] hover:text-white transition-colors cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <form onSubmit={handleLogEvent} className="flex flex-col gap-3.5">
                   <div>
-                    <label className="text-[12px] font-semibold text-[#5A6068] block mb-1.5">
-                      Amount Received (GH₵)
+                    <label className="text-[12px] font-semibold text-[#5A6068] block mb-1">
+                      Amount (GH₵)
                     </label>
                     <input
+                      ref={amountInputRef}
                       type="number"
                       value={newAmount}
                       onChange={(e) => setNewAmount(e.target.value)}
-                      className="w-full rounded-2xl bg-white px-4 py-3 text-[#191C1F] font-display font-bold text-[20px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                      placeholder="4800"
+                      className="w-full rounded-none bg-white px-4 py-2.5 text-[#191C1F] font-display font-bold text-[20px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      placeholder="1500"
                       required
                     />
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="text-[12px] font-semibold text-[#5A6068] block mb-1.5">
-                        Source
+                      <label className="text-[12px] font-semibold text-[#5A6068] block mb-1">
+                        {logMode === 'income' ? 'Channel / Source' : 'Vendor / Category'}
                       </label>
                       <input
                         type="text"
                         value={newSource}
                         onChange={(e) => setNewSource(e.target.value)}
-                        className="w-full rounded-2xl bg-white px-4 py-2.5 text-[14px] text-[#191C1F] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                        className="w-full rounded-none bg-white px-3.5 py-2 text-[13.5px] text-[#191C1F] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                         required
                       />
                     </div>
-                    <div>
-                      <label className="text-[12px] font-semibold text-[#5A6068] block mb-1.5">
-                        Date
-                      </label>
-                      <input
-                        type="text"
-                        value={newDate}
-                        onChange={(e) => setNewDate(e.target.value)}
-                        className="w-full rounded-2xl bg-white px-4 py-2.5 text-[14px] text-[#191C1F] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                      />
-                    </div>
+
+                    {logMode === 'income' ? (
+                      <div>
+                        <label className="text-[12px] font-semibold text-[#5A6068] block mb-1">
+                          Tag Client
+                        </label>
+                        <select
+                          value={newClient}
+                          onChange={(e) => setNewClient(e.target.value)}
+                          className="w-full rounded-none bg-white px-3.5 py-2 text-[13.5px] text-[#191C1F] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                        >
+                          {clients.map((c) => (
+                            <option key={c.id} value={c.name}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="text-[12px] font-semibold text-[#5A6068] block mb-1">
+                          Date
+                        </label>
+                        <input
+                          type="text"
+                          value={newDate}
+                          onChange={(e) => setNewDate(e.target.value)}
+                          className="w-full rounded-none bg-white px-3.5 py-2 text-[13.5px] text-[#191C1F] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                        />
+                      </div>
+                    )}
                   </div>
+
+                  {/* Transaction Note + Voice-to-Text Mic */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[12px] font-semibold text-[#5A6068]">
+                        Transaction Note
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleVoiceInput}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-bold cursor-pointer ${
+                          isListening
+                            ? 'bg-red-600 text-white animate-pulse'
+                            : 'bg-white text-[#1D4ED8] hover:bg-[#1D4ED8] hover:text-white'
+                        }`}
+                      >
+                        <i className="hgi-stroke hgi-mic-01 text-xs"></i>
+                        <span>{isListening ? 'Listening...' : 'Voice Note'}</span>
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={newNote}
+                      onChange={(e) => setNewNote(e.target.value)}
+                      placeholder={
+                        logMode === 'income'
+                          ? 'e.g. Client A - Website Design'
+                          : 'e.g. Bought data for research'
+                      }
+                      className="w-full rounded-none bg-white px-3.5 py-2 text-[13.5px] text-[#191C1F] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    />
+                    {voiceFeedback && (
+                      <span className="text-[11px] text-[#0F2942] mt-1 block">
+                        {voiceFeedback}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Business Expense Checkbox when logging Expense */}
+                  {logMode === 'expense' && (
+                    <label className="flex items-center gap-2.5 text-[13px] font-medium text-[#191C1F] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={isBusinessExpense}
+                        onChange={(e) => setIsBusinessExpense(e.target.checked)}
+                        className="h-4 w-4 accent-[#1D4ED8]"
+                      />
+                      <span>Mark as Business Expense (data, fuel, software)</span>
+                    </label>
+                  )}
 
                   <button
                     type="submit"
                     disabled={isCalculating}
-                    className="mt-2 w-full rounded-full bg-[#191C1F] text-white font-semibold py-3.5 text-[14px] transition-colors hover:bg-[#2E3338] flex items-center justify-center gap-2 cursor-pointer"
+                    className="mt-1 w-full rounded-full bg-[#191C1F] text-white font-semibold py-3.5 text-[14px] transition-colors hover:bg-[#2E3338] flex items-center justify-center gap-2 cursor-pointer"
                   >
                     {isCalculating ? (
                       <>
                         <Loader size={18} color="#ffffff" speed="0.7s" />
-                        <span>Recalculating Waterfall...</span>
+                        <span>Updating Plan...</span>
                       </>
                     ) : (
-                      <span>Calculate Event Plan</span>
+                      <span>
+                        {logMode === 'income'
+                          ? 'Allocate Inflow & Save Note'
+                          : 'Log Expense'}
+                      </span>
                     )}
                   </button>
                 </form>
@@ -296,31 +877,60 @@ export default function DashboardPage() {
           </div>
         </section>
 
-        {/* Section 3: Centered Editorial Waterfall Sliders (Revolut Image 6 Rhythm) */}
-        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 py-14 sm:py-20">
-          <div className="text-center max-w-[700px] mx-auto mb-10">
+        {/* Section 3: Dual-Mode Allocation Engine (Flexible % vs Fixed Locked GH₵) */}
+        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 py-14 sm:py-18">
+          <div className="text-center max-w-[740px] mx-auto mb-10">
             <h2 className="font-display text-[32px] sm:text-[44px] font-bold tracking-[-0.03em] leading-[1.08] text-[#191C1F]">
               Where your GH₵ {parsedAmount.toLocaleString()} goes
             </h2>
             <p className="mt-3 text-[15px] sm:text-[17px] text-[#5A6068]">
-              Adjust priorities transparently. Commitments due soonest are always protected before discretionary room.
+              Switch between <strong>Flexible Mode (%)</strong> for random MoMo inflows or <strong>Fixed Mode (GH₵)</strong> to lock rent &amp; bills until paid.
             </p>
-            <div className="mt-6 flex items-center justify-center gap-3">
+
+            {/* Dual-Mode Toggle Switch */}
+            <div className="mt-6 inline-flex bg-[#F7F8FA] p-1 border border-neutral-200">
               <button
                 type="button"
-                onClick={() => {
-                  setCommitmentsWeight(30);
-                  setEssentialsWeight(30);
-                  setSavingsWeight(25);
-                  setFlexibilityWeight(15);
-                }}
-                className="rounded-full bg-[#191C1F] px-6 py-2.5 text-[13px] font-semibold text-white hover:bg-[#2E3338] transition-colors cursor-pointer"
+                onClick={() => setAllocationMode('flexible')}
+                className={`px-5 py-2 text-[13px] font-semibold transition-colors cursor-pointer ${
+                  allocationMode === 'flexible'
+                    ? 'bg-[#191C1F] text-white'
+                    : 'text-[#5A6068] hover:text-[#191C1F]'
+                }`}
               >
-                Reset to Smart Split
+                Flexible Mode (%)
               </button>
+              <button
+                type="button"
+                onClick={() => setAllocationMode('fixed')}
+                className={`px-5 py-2 text-[13px] font-semibold transition-colors cursor-pointer ${
+                  allocationMode === 'fixed'
+                    ? 'bg-[#191C1F] text-white'
+                    : 'text-[#5A6068] hover:text-[#191C1F]'
+                }`}
+              >
+                Fixed Mode (Locked GH₵)
+              </button>
+            </div>
+
+            <div className="mt-5 flex items-center justify-center gap-3">
+              {allocationMode === 'flexible' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCommitmentsWeight(30);
+                    setEssentialsWeight(30);
+                    setSavingsWeight(25);
+                    setFlexibilityWeight(15);
+                  }}
+                  className="rounded-full bg-[#191C1F] px-6 py-2 text-[12.5px] font-semibold text-white hover:bg-[#2E3338] transition-colors cursor-pointer"
+                >
+                  Reset to Smart Split
+                </button>
+              )}
               <Link
                 to="/commitments"
-                className="rounded-full border border-[#191C1F]/25 px-6 py-2.5 text-[13px] font-semibold text-[#191C1F] hover:bg-[#F7F8FA] transition-colors"
+                className="rounded-full border border-[#191C1F]/25 px-6 py-2 text-[12.5px] font-semibold text-[#191C1F] hover:bg-[#F7F8FA] transition-colors"
               >
                 Manage Commitments
               </Link>
@@ -329,109 +939,246 @@ export default function DashboardPage() {
 
           <div className="max-w-[960px] mx-auto mb-8">
             <CategoryBar
-              values={[commitmentsWeight, essentialsWeight, savingsWeight, flexibilityWeight]}
-              labels={['Commitments', 'Essentials', 'Savings & Cover', 'Flexibility']}
-              colors={['bg-[#0F2942]', 'bg-[#1D4ED8]', 'bg-[#60A5FA]', 'bg-[#CBD5E1]']}
+              values={
+                allocationMode === 'flexible'
+                  ? [commitmentsWeight, essentialsWeight, savingsWeight, flexibilityWeight]
+                  : [
+                      Math.round((allocatedCommitments / Math.max(1, parsedAmount)) * 100),
+                      Math.round((allocatedEssentials / Math.max(1, parsedAmount)) * 100),
+                      Math.round((allocatedSavings / Math.max(1, parsedAmount)) * 100),
+                      Math.round((allocatedFlexibility / Math.max(1, parsedAmount)) * 100),
+                    ]
+              }
+              labels={['Commitments', 'Essentials', 'Dry Season & Cover', 'Safe to Spend']}
+              colors={['bg-[#0F2942]', 'bg-[#1D4ED8]', 'bg-[#60A5FA]', 'bg-[#059669]']}
             />
           </div>
 
-          {/* 4 Minimal Allocation Cards */}
+          {/* 4 Minimal Allocation Cards (Sharp Rectangles) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-            <div className="rounded-[24px] bg-[#F7F8FA] p-6 flex flex-col justify-between">
+            {/* 1. Commitments */}
+            <div className="rounded-none bg-[#F7F8FA] p-6 flex flex-col justify-between">
               <div>
-                <i className="hgi-stroke hgi-calendar-03 text-xl text-[#191C1F]"></i>
+                <div className="flex items-center justify-between">
+                  <i className="hgi-stroke hgi-calendar-03 text-xl text-[#191C1F]"></i>
+                  {allocationMode === 'fixed' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFixedPaidStatus((s) => ({ ...s, commitments: !s.commitments }))
+                      }
+                      className={`px-2.5 py-0.5 text-[11px] font-bold cursor-pointer ${
+                        fixedPaidStatus.commitments
+                          ? 'bg-[#ECFDF5] text-[#059669]'
+                          : 'bg-[#191C1F] text-white'
+                      }`}
+                    >
+                      {fixedPaidStatus.commitments ? 'Paid' : 'Locked'}
+                    </button>
+                  )}
+                </div>
                 <h3 className="mt-4 font-display text-[19px] font-bold text-[#191C1F]">
-                  Commitments
+                  Rent &amp; Commitments
                 </h3>
                 <div className="mt-1 font-display text-[26px] font-bold text-[#191C1F] tabular-nums">
                   GH₵ {allocatedCommitments.toLocaleString()}
                 </div>
                 <p className="mt-1 text-[13px] text-[#5A6068]">
-                  {commitmentsWeight}% reserved for rent &amp; obligations due soonest.
+                  {allocationMode === 'flexible'
+                    ? `${commitmentsWeight}% reserved for rent & obligations.`
+                    : 'Fixed amount locked until bill is paid.'}
                 </p>
               </div>
-              <input
-                type="range"
-                min="10"
-                max="60"
-                value={commitmentsWeight}
-                onChange={(e) => setCommitmentsWeight(parseInt(e.target.value, 10))}
-                className="mt-5 w-full accent-[#191C1F] cursor-pointer"
-              />
+
+              {allocationMode === 'flexible' ? (
+                <input
+                  type="range"
+                  min="10"
+                  max="60"
+                  value={commitmentsWeight}
+                  onChange={(e) => setCommitmentsWeight(parseInt(e.target.value, 10))}
+                  className="mt-5 w-full accent-[#191C1F] cursor-pointer"
+                />
+              ) : (
+                <input
+                  type="number"
+                  value={fixedAmounts.commitments}
+                  onChange={(e) =>
+                    setFixedAmounts((f) => ({
+                      ...f,
+                      commitments: Math.max(0, Number(e.target.value) || 0),
+                    }))
+                  }
+                  className="mt-5 w-full rounded-none bg-white px-3 py-2 text-[14px] font-bold tabular-nums"
+                />
+              )}
             </div>
 
-            <div className="rounded-[24px] bg-[#F7F8FA] p-6 flex flex-col justify-between">
+            {/* 2. Essentials */}
+            <div className="rounded-none bg-[#F7F8FA] p-6 flex flex-col justify-between">
               <div>
-                <i className="hgi-stroke hgi-home-01 text-xl text-[#191C1F]"></i>
+                <div className="flex items-center justify-between">
+                  <i className="hgi-stroke hgi-home-01 text-xl text-[#191C1F]"></i>
+                  {allocationMode === 'fixed' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFixedPaidStatus((s) => ({ ...s, essentials: !s.essentials }))
+                      }
+                      className={`px-2.5 py-0.5 text-[11px] font-bold cursor-pointer ${
+                        fixedPaidStatus.essentials
+                          ? 'bg-[#ECFDF5] text-[#059669]'
+                          : 'bg-[#191C1F] text-white'
+                      }`}
+                    >
+                      {fixedPaidStatus.essentials ? 'Paid' : 'Locked'}
+                    </button>
+                  )}
+                </div>
                 <h3 className="mt-4 font-display text-[19px] font-bold text-[#191C1F]">
-                  Essentials
+                  Food &amp; Transport
                 </h3>
                 <div className="mt-1 font-display text-[26px] font-bold text-[#191C1F] tabular-nums">
                   GH₵ {allocatedEssentials.toLocaleString()}
                 </div>
                 <p className="mt-1 text-[13px] text-[#5A6068]">
-                  {essentialsWeight}% for daily food, transport, and utilities.
+                  {allocationMode === 'flexible'
+                    ? `${essentialsWeight}% for daily food, trotro/fuel & data.`
+                    : 'Fixed living allowance locked.'}
                 </p>
               </div>
-              <input
-                type="range"
-                min="10"
-                max="60"
-                value={essentialsWeight}
-                onChange={(e) => setEssentialsWeight(parseInt(e.target.value, 10))}
-                className="mt-5 w-full accent-[#191C1F] cursor-pointer"
-              />
+
+              {allocationMode === 'flexible' ? (
+                <input
+                  type="range"
+                  min="10"
+                  max="60"
+                  value={essentialsWeight}
+                  onChange={(e) => setEssentialsWeight(parseInt(e.target.value, 10))}
+                  className="mt-5 w-full accent-[#191C1F] cursor-pointer"
+                />
+              ) : (
+                <input
+                  type="number"
+                  value={fixedAmounts.essentials}
+                  onChange={(e) =>
+                    setFixedAmounts((f) => ({
+                      ...f,
+                      essentials: Math.max(0, Number(e.target.value) || 0),
+                    }))
+                  }
+                  className="mt-5 w-full rounded-none bg-white px-3 py-2 text-[14px] font-bold tabular-nums"
+                />
+              )}
             </div>
 
-            <div className="rounded-[24px] bg-[#F0F4FA] p-6 flex flex-col justify-between">
+            {/* 3. Dry Season & Old Mutual Cover */}
+            <div className="rounded-none bg-[#F0F4FA] p-6 flex flex-col justify-between">
               <div>
-                <i className="hgi-stroke hgi-shield-01 text-xl text-[#1D4ED8]"></i>
+                <div className="flex items-center justify-between">
+                  <i className="hgi-stroke hgi-shield-01 text-xl text-[#1D4ED8]"></i>
+                  {allocationMode === 'fixed' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFixedPaidStatus((s) => ({ ...s, savings: !s.savings }))
+                      }
+                      className={`px-2.5 py-0.5 text-[11px] font-bold cursor-pointer ${
+                        fixedPaidStatus.savings
+                          ? 'bg-[#ECFDF5] text-[#059669]'
+                          : 'bg-[#1D4ED8] text-white'
+                      }`}
+                    >
+                      {fixedPaidStatus.savings ? 'Saved' : 'Locked'}
+                    </button>
+                  )}
+                </div>
                 <h3 className="mt-4 font-display text-[19px] font-bold text-[#0F2942]">
-                  Savings &amp; Cover
+                  Dry Season &amp; Cover
                 </h3>
                 <div className="mt-1 font-display text-[26px] font-bold text-[#1D4ED8] tabular-nums">
                   GH₵ {allocatedSavings.toLocaleString()}
                 </div>
                 <p className="mt-1 text-[13px] text-[#3B5570]">
-                  {savingsWeight}% into buffer vault + Old Mutual micro-cover.
+                  {allocationMode === 'flexible'
+                    ? `${savingsWeight}% into Dry Season vault + Old Mutual cover.`
+                    : 'Fixed savings & micro-cover transfer.'}
                 </p>
               </div>
-              <input
-                type="range"
-                min="5"
-                max="50"
-                value={savingsWeight}
-                onChange={(e) => setSavingsWeight(parseInt(e.target.value, 10))}
-                className="mt-5 w-full accent-[#1D4ED8] cursor-pointer"
-              />
+
+              {allocationMode === 'flexible' ? (
+                <input
+                  type="range"
+                  min="5"
+                  max="50"
+                  value={savingsWeight}
+                  onChange={(e) => setSavingsWeight(parseInt(e.target.value, 10))}
+                  className="mt-5 w-full accent-[#1D4ED8] cursor-pointer"
+                />
+              ) : (
+                <input
+                  type="number"
+                  value={fixedAmounts.savings}
+                  onChange={(e) =>
+                    setFixedAmounts((f) => ({
+                      ...f,
+                      savings: Math.max(0, Number(e.target.value) || 0),
+                    }))
+                  }
+                  className="mt-5 w-full rounded-none bg-white px-3 py-2 text-[14px] font-bold tabular-nums"
+                />
+              )}
             </div>
 
-            <div className="rounded-[24px] bg-[#F7F8FA] p-6 flex flex-col justify-between">
+            {/* 4. Safe-to-Spend / Flexibility */}
+            <div className="rounded-none bg-[#ECFDF5] p-6 flex flex-col justify-between">
               <div>
-                <i className="hgi-stroke hgi-sparkles text-xl text-[#191C1F]"></i>
-                <h3 className="mt-4 font-display text-[19px] font-bold text-[#191C1F]">
-                  Flexibility
+                <i className="hgi-stroke hgi-sparkles text-xl text-[#059669]"></i>
+                <h3 className="mt-4 font-display text-[19px] font-bold text-[#065F46]">
+                  Discretionary Room
                 </h3>
-                <div className="mt-1 font-display text-[26px] font-bold text-[#191C1F] tabular-nums">
+                <div className="mt-1 font-display text-[26px] font-bold text-[#059669] tabular-nums">
                   GH₵ {allocatedFlexibility.toLocaleString()}
                 </div>
-                <p className="mt-1 text-[13px] text-[#5A6068]">
-                  {flexibilityWeight}% guilt-free discretionary spending room.
+                <p className="mt-1 text-[13px] text-[#065F46]/80">
+                  {allocationMode === 'flexible'
+                    ? `${flexibilityWeight}% guilt-free spending room.`
+                    : 'Remaining balance after all fixed locks.'}
                 </p>
               </div>
-              <input
-                type="range"
-                min="5"
-                max="40"
-                value={flexibilityWeight}
-                onChange={(e) => setFlexibilityWeight(parseInt(e.target.value, 10))}
-                className="mt-5 w-full accent-[#191C1F] cursor-pointer"
-              />
+              {allocationMode === 'flexible' ? (
+                <input
+                  type="range"
+                  min="5"
+                  max="40"
+                  value={flexibilityWeight}
+                  onChange={(e) => setFlexibilityWeight(parseInt(e.target.value, 10))}
+                  className="mt-5 w-full accent-[#059669] cursor-pointer"
+                />
+              ) : (
+                <div className="mt-5 text-[12px] font-semibold text-[#059669]">
+                  Auto-calculated remainder
+                </div>
+              )}
             </div>
           </div>
         </section>
 
-        {/* Section 4: Top-Ruled Editorial Commitments Preview (Revolut Image 3 Rhythm) */}
+        {/* Section 4: Freelancer Hub (Clients, Local Goals, Notes & Tax Bucket) */}
+        <FreelancerHub
+          clients={clients}
+          onAddClient={handleAddClient}
+          goals={goals}
+          onFundGoal={handleFundGoal}
+          onAddGoal={handleAddGoal}
+          transactions={transactions}
+          taxRate={taxRate}
+          onChangeTaxRate={setTaxRate}
+          businessExpensesTotal={businessExpensesTotal}
+          taxReserveTotal={taxReserveTotal}
+        />
+
+        {/* Section 5: Top-Ruled Editorial Commitments Preview */}
         <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 pb-16">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
             <div>
@@ -475,9 +1222,9 @@ export default function DashboardPage() {
           </div>
         </section>
 
-        {/* Section 5: Asymmetric Editorial Photo Split (Revolut Image 4 Pattern) */}
+        {/* Section 6: Asymmetric Editorial Photo Split */}
         <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 pb-20">
-          <div className="rounded-[28px] bg-[#F7F8FA] p-8 sm:p-12 lg:p-14 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+          <div className="rounded-none bg-[#F7F8FA] p-8 sm:p-12 lg:p-14 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
             <div className="lg:col-span-6">
               <h2 className="mt-3 font-display text-[32px] sm:text-[42px] font-bold leading-[1.06] tracking-[-0.03em] text-[#191C1F]">
                 Built for creatives, traders, and independent earners.
@@ -497,7 +1244,7 @@ export default function DashboardPage() {
             </div>
 
             <div className="lg:col-span-6">
-              <div className="overflow-hidden rounded-[22px] aspect-[16/10] w-full bg-white">
+              <div className="overflow-hidden rounded-none aspect-[16/10] w-full bg-white">
                 <img
                   src={creativeBgImg}
                   alt="Creative studio workspace"
