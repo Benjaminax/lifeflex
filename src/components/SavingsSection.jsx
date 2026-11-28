@@ -1,8 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import gsap from 'gsap';
+import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import creativeBgImg from '../assets/creative-bg.jpg';
 import traderBgImg from '../assets/trader-bg.jpg';
 import commissionBgImg from '../assets/commission-bg.jpg';
+
+gsap.registerPlugin(ScrollTrigger);
 
 const ALLOCATION_PERSONAS = [
   {
@@ -15,9 +19,9 @@ const ALLOCATION_PERSONAS = [
     label: 'Good-Month Inflow',
     split: {
       commitments: 'GH₵ 1,800 (Rent & Fiber)',
-      essentials: 'GH₵ 1,400 (Living & Workspace)',
-      savings: 'GH₵ 1,300 (Emergency Buffer)',
-      flexibility: 'GH₵ 900 (Discretionary)',
+      essentials: 'GH₵ 1,400 (Living & Desk)',
+      savings: 'GH₵ 1,300 (Dry Season)',
+      flexibility: 'GH₵ 900 (Flexibility)',
     },
     status: 'High earning period: Savings & buffer weighted up automatically.',
   },
@@ -57,14 +61,44 @@ const ALLOCATION_PERSONAS = [
 
 export default function SavingsSection() {
   const [activePersonaId, setActivePersonaId] = useState('trader');
+  const sectionRef = useRef(null);
+  const contentRef = useRef(null);
+
+  useEffect(() => {
+    const section = sectionRef.current;
+    const content = contentRef.current;
+    if (!section || !content) return;
+
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        content,
+        { y: -90 },
+        {
+          y: 130,
+          ease: 'none',
+          scrollTrigger: {
+            trigger: section,
+            start: 'top bottom',
+            end: 'top top',
+            scrub: 0.9,
+            invalidateOnRefresh: true,
+          },
+        },
+      );
+    }, section);
+
+    return () => ctx.revert();
+  }, []);
+
   const persona =
     ALLOCATION_PERSONAS.find((p) => p.id === activePersonaId) ||
     ALLOCATION_PERSONAS[0];
 
   return (
     <section
+      ref={sectionRef}
       id="income-allocation"
-      className="relative min-h-screen w-full overflow-hidden bg-white text-white flex flex-col justify-between py-12 sm:py-16 sm:py-20 px-4 sm:px-6 sm:px-10"
+      className="relative z-[5] min-h-screen w-full overflow-hidden bg-[#060a12] text-white flex flex-col justify-between pt-20 pb-40 md:pt-24 md:pb-44 px-4 sm:px-6 md:px-10"
     >
       {/* Background landscapes with smooth cross-fade for each tab */}
       <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
@@ -74,7 +108,7 @@ export default function SavingsSection() {
             src={p.image}
             alt={p.tab}
             className={`absolute inset-0 h-full w-full object-cover object-center select-none transition-opacity duration-700 ease-in-out ${
-              p.id === activePersonaId ? 'opacity-100 scale-100' : 'opacity-0 scale-105 pointer-events-none'
+              p.id === activePersonaId ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           />
         ))}
@@ -88,6 +122,11 @@ export default function SavingsSection() {
         />
       </div>
 
+      {/* Scroll-driven downward-moving content wrapper */}
+      <div
+        ref={contentRef}
+        className="relative z-10 flex flex-1 flex-col justify-between will-change-transform"
+      >
       {/* Top Header */}
       <div className="relative z-10 mx-auto flex w-full max-w-[960px] flex-col items-center text-center">
         <h2 className="font-display text-[36px] sm:text-[50px] lg:text-[58px] font-bold leading-[1.05] tracking-[-0.03em] text-white">
@@ -103,23 +142,23 @@ export default function SavingsSection() {
         </p>
       </div>
 
-      {/* Center Interactive Allocation Card */}
-      <div className="relative z-10 my-6 sm:my-8 sm:my-10 flex justify-center px-2 sm:px-0">
-        <div className="w-full max-w-[900px] rounded-xl bg-white text-[#191C1F] p-5 sm:p-7 sm:p-10 shadow-[0_24px_60px_rgba(0,0,0,0.28)]">
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 md:gap-10 md:items-center md:min-h-[240px]">
+      {/* Center Interactive Allocation Card — Fixed-Shape Horizontal Rectangle */}
+      <div className="relative z-10 my-6 sm:my-8 flex justify-center px-2 sm:px-0">
+        <div className="w-full max-w-[900px] md:h-[310px] flex flex-col justify-center rounded-xl bg-white text-[#191C1F] p-5 sm:p-7 md:p-10 shadow-[0_24px_60px_rgba(0,0,0,0.28)]">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 md:gap-10 md:items-center">
             {/* Left: Inflow Summary */}
             <div className="md:col-span-5 flex flex-col justify-between md:border-r md:border-neutral-200 md:pr-8 pb-6 md:pb-0 border-b border-neutral-200 md:border-b-0">
               <div>
-                <div className="mt-2 font-display text-[36px] sm:text-[40px] sm:text-[46px] font-bold leading-none tracking-[-0.03em] text-[#191C1F] tabular-nums">
+                <div className="mt-2 font-display text-[36px] sm:text-[42px] md:text-[46px] font-bold leading-none tracking-[-0.03em] text-[#191C1F] tabular-nums md:whitespace-nowrap">
                   {persona.incomeAmount}
                 </div>
-                <div className="mt-2 font-sans text-[13px] font-semibold text-[#191C1F]">
+                <div className="mt-2 font-sans text-[13px] font-semibold text-[#191C1F] md:whitespace-nowrap">
                   {persona.source}
                 </div>
               </div>
 
               <div className="mt-5 pt-5 border-t border-neutral-200">
-                <p className="font-sans text-[13px] leading-relaxed text-[#5A6068]">
+                <p className="font-sans text-[13px] leading-relaxed text-[#5A6068] min-h-[42px]">
                   {persona.status}
                 </p>
                 <div className="mt-3">
@@ -176,6 +215,7 @@ export default function SavingsSection() {
             </button>
           );
         })}
+      </div>
       </div>
     </section>
   );

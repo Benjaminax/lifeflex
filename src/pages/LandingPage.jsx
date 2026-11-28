@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import creativeBg from '../assets/creative-bg.jpg';
 import traderBg from '../assets/trader-bg.jpg';
 import commissionBg from '../assets/commission-bg.jpg';
+import protectionBg from '../assets/protection-bg.jpg';
 
 export default function LandingPage() {
   return (
@@ -16,7 +17,7 @@ export default function LandingPage() {
       {/* 2. White Section */}
       <section
         id="white-overview"
-        className="w-full bg-white text-[#191C1F] px-6 sm:px-10 lg:px-16 py-20 sm:py-28"
+        className="relative z-20 w-full bg-white text-[#191C1F] px-6 sm:px-10 lg:px-16 py-20 sm:py-28"
       >
         <div className="mx-auto max-w-[1360px] w-full">
 
@@ -149,19 +150,25 @@ export default function LandingPage() {
                   </div>
                 </Link>
 
-                {/* Card 4 — Service Provider (dark tonal card) */}
+                {/* Card 4 — Everyday Protection */}
                 <Link
                   to="/protection"
                   className="group relative overflow-hidden rounded-none h-[240px] lg:h-auto bg-[#0F2942] flex flex-col justify-between p-5"
                 >
-                  <div className="flex items-center justify-end">
-                    <i className="hgi-stroke hgi-shield-01 text-white/40 text-xl"></i>
+                  <img
+                    src={protectionBg}
+                    alt="Everyday Protection"
+                    className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-700 group-hover:scale-105"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/20" />
+                  <div className="relative z-10 flex items-center justify-end">
+                    <i className="hgi-stroke hgi-shield-01 text-white/70 text-xl"></i>
                   </div>
-                  <div>
+                  <div className="relative z-10">
                     <h3 className="font-display text-[20px] font-bold leading-[1.15] tracking-[-0.02em] text-white">
                       Everyday<br />Protection
                     </h3>
-                    <p className="mt-1.5 font-sans text-[12px] text-white/60">
+                    <p className="mt-1.5 font-sans text-[12px] text-white/80">
                       Old Mutual micro-cover for irregular earners.
                     </p>
                     <div className="mt-3 inline-flex items-center gap-1 font-sans text-[12px] font-semibold text-blue-300 group-hover:text-blue-200 transition-colors">

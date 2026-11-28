@@ -258,7 +258,7 @@ export default function CommitmentsPage() {
             </div>
           </div>
 
-          <div className="rounded-[24px] bg-[#F7F8FA] p-6 sm:p-8 overflow-x-auto">
+          <div className="rounded-[24px] bg-[#F7F8FA] p-6 sm:p-8 overflow-x-auto scrollbar-hidden">
             <table className="w-full text-left text-[14px] font-sans">
               <thead>
                 <tr className="border-b border-neutral-200 text-[12px] font-semibold uppercase tracking-wider text-[#7A8189]">

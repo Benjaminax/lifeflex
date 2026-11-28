@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import MenuToggle from './MenuToggle.jsx';
 
 const NAV_ITEMS = [
   { label: 'Product', hasDropdown: true },
@@ -218,12 +219,21 @@ const MENU_CONTENT = {
 export default function Hero() {
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileMenuClosing, setMobileMenuClosing] = useState(false);
   const [activeDesktopMenu, setActiveDesktopMenu] = useState(null);
   const [activeMobileTab, setActiveMobileTab] = useState('Product');
+  const [expandedMobileGroup, setExpandedMobileGroup] = useState(null);
   const closeTimerRef = useRef(null);
+
+  const closeMobileMenu = () => {
+    if (mobileMenuOpen && !mobileMenuClosing) {
+      setMobileMenuClosing(true);
+    }
+  };
 
   const handleNavAction = (to) => {
     setActiveDesktopMenu(null);
+    setMobileMenuClosing(false);
     setMobileMenuOpen(false);
     if (!to) return;
     if (to.startsWith('#')) {
@@ -259,15 +269,24 @@ export default function Hero() {
   }, [mobileMenuOpen]);
 
   useEffect(() => {
+    if (!mobileMenuClosing) return undefined;
+    const timer = window.setTimeout(() => {
+      setMobileMenuOpen(false);
+      setMobileMenuClosing(false);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [mobileMenuClosing]);
+
+  useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         setActiveDesktopMenu(null);
-        setMobileMenuOpen(false);
+        closeMobileMenu();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [mobileMenuOpen, mobileMenuClosing]);
 
   const currentDesktopMenu = activeDesktopMenu ? MENU_CONTENT[activeDesktopMenu] : null;
   const currentMobileMenu = MENU_CONTENT[activeMobileTab] || MENU_CONTENT.Product;
@@ -345,33 +364,41 @@ export default function Hero() {
                 </ul>
               </div>
 
-              <div className="hidden lg:flex items-center gap-3">
+              <div className="hidden lg:flex items-center gap-2">
                 <Link
                   to="/dashboard"
-                  className="rounded-full px-4 py-2 font-sans text-[13px] font-semibold text-white/90 hover:text-white hover:bg-white/15 transition-colors"
+                  className="whitespace-nowrap rounded-full px-3 py-1.5 font-sans text-[12px] font-semibold text-white/90 hover:text-white hover:bg-white/15 transition-colors"
                 >
                   Dashboard
                 </Link>
                 <Link
-                  to="/dashboard"
-                  className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 font-sans text-[13px] font-semibold text-[#191C1F] transition-colors hover:bg-white/90"
+                  to="/sign-in"
+                  className="whitespace-nowrap rounded-full px-3 py-1.5 font-sans text-[12px] font-semibold text-white/90 hover:text-white hover:bg-white/15 transition-colors"
                 >
-                  Get Started
+                  Sign in
+                </Link>
+                <Link
+                  to="/sign-up"
+                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-white px-4 py-2 font-sans text-[12px] font-semibold text-[#191C1F] transition-colors hover:bg-white/90"
+                >
+                  Create account
                 </Link>
               </div>
 
-              <button
-                type="button"
-                aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-                onClick={() => setMobileMenuOpen((prev) => !prev)}
-                className="lg:hidden inline-flex items-center justify-center p-1 text-white transition-opacity hover:opacity-80"
-              >
-                {mobileMenuOpen ? (
-                  <i className="hgi-stroke hgi-cancel-01 text-2xl leading-none"></i>
-                ) : (
-                  <i className="hgi-stroke hgi-menu-01 text-2xl leading-none"></i>
-                )}
-              </button>
+              <MenuToggle
+                isOpen={mobileMenuOpen}
+                ariaLabel={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                ariaControls="hero-mobile-menu"
+                onClick={() => {
+                  if (mobileMenuOpen) {
+                    closeMobileMenu();
+                  } else {
+                    setMobileMenuClosing(false);
+                    setMobileMenuOpen(true);
+                  }
+                }}
+                className="lg:hidden text-white transition-opacity hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
+              />
             </nav>
           </header>
 
@@ -440,7 +467,10 @@ export default function Hero() {
       {/* Liquid Glass Full-Screen Overlay Menu (Mobile & Half-Window Desktop) */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-50 flex flex-col overflow-y-auto lg:hidden"
+          id="hero-mobile-menu"
+          className={`fixed inset-0 z-50 flex flex-col overflow-y-auto lg:hidden ${
+            mobileMenuClosing ? 'pointer-events-none' : ''
+          }`}
           style={{
             background:
               'linear-gradient(155deg, rgba(16, 46, 82, 0.72) 0%, rgba(28, 38, 52, 0.78) 50%, rgba(16, 42, 74, 0.82) 100%)',
@@ -452,31 +482,33 @@ export default function Hero() {
             <div className="flex items-center justify-between">
               <a
                 href="#"
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={closeMobileMenu}
                 className="font-display text-[26px] sm:text-[30px] font-bold tracking-[-0.03em] text-white"
               >
                 LifeFlex
               </a>
-              <button
-                type="button"
-                aria-label="Close navigation menu"
-                onClick={() => setMobileMenuOpen(false)}
-                className="inline-flex items-center justify-center p-1 text-white transition-opacity hover:opacity-80"
-              >
-                <i className="hgi-stroke hgi-cancel-01 text-2xl leading-none"></i>
-              </button>
+              <MenuToggle
+                isOpen={!mobileMenuClosing}
+                ariaLabel="Close navigation menu"
+                ariaControls="hero-mobile-menu"
+                onClick={closeMobileMenu}
+                className="text-white transition-opacity hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
+              />
             </div>
 
-            <div className="mt-7 flex flex-wrap items-center gap-2 sm:gap-4">
+            <div className="mt-7 -mr-6 flex items-center gap-1 overflow-x-auto whitespace-nowrap pb-1 scrollbar-hidden sm:-mr-10">
               {NAV_ITEMS.map((item) => {
                 const isActive = activeMobileTab === item.label;
                 return (
                   <button
                     key={item.label}
                     type="button"
-                    onClick={() => setActiveMobileTab(item.label)}
-                    className={`rounded-full px-4 py-1.5 font-sans text-[14px] sm:text-[15px] font-semibold transition-all ${isActive
-                      ? 'border border-white/20 bg-white/15 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                    onClick={() => {
+                      setActiveMobileTab(item.label);
+                      setExpandedMobileGroup(null);
+                    }}
+                    className={`rounded-full px-2.5 py-1.5 font-sans text-[14px] font-semibold transition-all shrink-0 cursor-pointer ${isActive
+                      ? 'border border-white/15 bg-white/15 text-white'
                       : 'text-white/80 hover:text-white'
                       }`}
                   >
@@ -490,54 +522,87 @@ export default function Hero() {
               <button
                 type="button"
                 onClick={() => handleNavAction(currentMobileMenu.ctaTo)}
-                className="inline-flex items-center gap-2 font-display text-[17px] sm:text-[18px] font-semibold text-white transition-opacity hover:opacity-85 cursor-pointer"
+                className="inline-flex items-center gap-2 font-display text-[17px] font-semibold text-white transition-opacity hover:opacity-85 cursor-pointer"
               >
                 <span>{currentMobileMenu.cta}</span>
                 <i className="hgi-stroke hgi-arrow-right-01 text-base leading-none"></i>
               </button>
             </div>
 
-            <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-x-10 gap-y-8 flex-1">
-              {currentMobileMenu.columns.map((col, colIdx) => (
-                <div key={colIdx} className="flex flex-col gap-8">
-                  {col.map((group) => (
-                    <div key={group.heading}>
-                      <h3 className="font-sans text-[13px] font-semibold tracking-wide text-white/50">
-                        {group.heading}
-                      </h3>
-                      <ul className="mt-3.5 flex flex-col gap-3">
+            {/* Revolut-style Accordion Rows */}
+            <div className="mt-5 flex flex-col flex-1">
+              {currentMobileMenu.columns.flat().map((group) => {
+                const isExpanded = expandedMobileGroup === group.heading;
+                return (
+                  <div key={group.heading} className="border-b border-white/10 last:border-b-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedMobileGroup((prev) =>
+                          prev === group.heading ? null : group.heading
+                        )
+                      }
+                      className="w-full py-4 flex items-center justify-between text-left font-sans text-[16px] font-semibold text-white hover:text-white/90 transition-colors cursor-pointer"
+                    >
+                      <span>{group.heading}</span>
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className={`text-white/75 transition-transform duration-200 ${
+                          isExpanded ? 'rotate-180' : ''
+                        }`}
+                      >
+                        <polyline points="6 9 12 15 18 9" />
+                      </svg>
+                    </button>
+
+                    {isExpanded && (
+                      <ul className="pb-4 pl-1 flex flex-col gap-2.5">
                         {group.links.map((link) => (
                           <li key={link}>
                             <button
                               type="button"
                               onClick={() => handleNavAction(group.to)}
-                              className="text-left font-sans text-[14px] sm:text-[15px] font-medium text-white/95 transition-colors hover:text-white cursor-pointer"
+                              className="text-left font-sans text-[14px] font-medium text-white/80 hover:text-white transition-colors cursor-pointer"
                             >
                               {link}
                             </button>
                           </li>
                         ))}
                       </ul>
-                    </div>
-                  ))}
-                </div>
-              ))}
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
-            <div className="sticky bottom-4 mt-10 flex items-center justify-center gap-3 pt-4">
+            <div className="sticky bottom-4 mt-10 flex flex-wrap items-center justify-center gap-2 pt-4">
               <Link
                 to="/dashboard"
                 onClick={() => setMobileMenuOpen(false)}
-                className="rounded-full bg-black px-7 py-3 font-sans text-[14px] sm:text-[15px] font-semibold text-white shadow-lg transition-colors hover:bg-neutral-900"
+                className="whitespace-nowrap rounded-full bg-black px-2.5 py-2 font-sans text-[12px] font-semibold text-white shadow-lg transition-colors hover:bg-neutral-900"
               >
                 Dashboard
               </Link>
               <Link
-                to="/protection"
+                to="/sign-in"
                 onClick={() => setMobileMenuOpen(false)}
-                className="rounded-full bg-white px-7 py-3 font-sans text-[14px] sm:text-[15px] font-semibold text-[#191C1F] shadow-lg transition-colors hover:bg-white/90"
+                className="whitespace-nowrap rounded-full bg-white px-2.5 py-2 font-sans text-[12px] font-semibold text-[#191C1F] shadow-lg transition-colors hover:bg-white/90"
               >
-                Get Started
+                Sign in
+              </Link>
+              <Link
+                to="/sign-up"
+                onClick={() => setMobileMenuOpen(false)}
+                className="whitespace-nowrap rounded-full bg-[#1D4ED8] px-2.5 py-2 font-sans text-[12px] font-semibold text-white shadow-lg transition-colors hover:bg-blue-700"
+              >
+                Create account
               </Link>
             </div>
           </div>
@@ -558,10 +623,10 @@ export default function Hero() {
 
           <div className="mt-24 sm:mt-8 flex flex-wrap items-center gap-3">
             <Link
-              to="/dashboard"
+              to="/sign-up"
               className="inline-flex items-center justify-center rounded-full bg-[#191C1F] px-8 py-4 font-sans text-[15px] sm:text-[16px] font-semibold text-white transition-colors hover:bg-[#272b30]"
             >
-              Try the allocation plan
+              Create your account
             </Link>
             <Link
               to="/protection"

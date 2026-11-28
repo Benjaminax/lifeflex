@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import Navbar from '../components/Navbar.jsx';
 import Footer from '../components/Footer.jsx';
 import Loader from '../components/Loader.jsx';
@@ -41,11 +41,53 @@ const QUICK_PRESETS = [
   { label: 'Quarterly Bonus', amount: '6400', source: 'Commission Payout', note: 'Q4 sales milestone' },
 ];
 
+function getNextMonthlyDueLabel(day) {
+  if (!Number.isInteger(day) || day < 1 || day > 31) {
+    return 'Add a due day to schedule a reminder';
+  }
+
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const getDueDate = (monthOffset) => {
+    const month = now.getMonth() + monthOffset;
+    const year = now.getFullYear() + Math.floor(month / 12);
+    const normalizedMonth = ((month % 12) + 12) % 12;
+    const lastDay = new Date(year, normalizedMonth + 1, 0).getDate();
+    return new Date(year, normalizedMonth, Math.min(day, lastDay));
+  };
+
+  let dueDate = getDueDate(0);
+  if (dueDate < today) dueDate = getDueDate(1);
+
+  const daysUntilDue = Math.round((dueDate - today) / 86400000);
+  if (daysUntilDue === 0) return 'Due today';
+  if (daysUntilDue === 1) return 'Due tomorrow';
+  return `Due in ${daysUntilDue} days`;
+}
+
 export default function DashboardPage() {
+  const location = useLocation();
+  const demoProfile = location.state?.demoProfile;
+  const demoAuthMethod = location.state?.demoAuthMethod;
+  const demoBills = demoProfile?.bills ?? [];
+  const demoBillsTotal = demoBills.reduce((total, bill) => total + bill.amount, 0);
   const saved = loadStore();
 
   const [incomes, setIncomes] = useState(saved?.incomes || INITIAL_INCOMES);
   const [commitments] = useState(INITIAL_COMMITMENTS);
+  const reminderBills = demoProfile
+    ? demoBills.map((bill, index) => ({
+        id: `profile-bill-${index}`,
+        name: bill.name,
+        amount: bill.amount,
+        dueLabel: getNextMonthlyDueLabel(bill.dueDay),
+      }))
+    : commitments.map((bill) => ({
+        id: bill.id,
+        name: bill.name,
+        amount: bill.amount,
+        dueLabel: bill.dueDate,
+      }));
   const [clients, setClients] = useState(saved?.clients || INITIAL_CLIENTS);
   const [goals, setGoals] = useState(saved?.goals || INITIAL_GOALS);
   const [transactions, setTransactions] = useState(saved?.transactions || INITIAL_TRANSACTIONS);
@@ -472,11 +514,32 @@ export default function DashboardPage() {
           <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-8 pb-8">
             <div className="max-w-[740px]">
               <h1 className="font-display text-[36px] sm:text-[50px] lg:text-[58px] font-bold leading-[1.04] tracking-[-0.03em] text-[#191C1F]">
-                Your income arrives in waves. Your plan adapts instantly.
+                {demoProfile?.name
+                  ? `Welcome, ${demoProfile.name.trim().split(/\s+/)[0] || 'there'}`
+                  : 'Your money at a glance'}
               </h1>
               <p className="mt-4 font-sans text-[16px] sm:text-[18px] leading-[1.55] text-[#5A6068] max-w-[620px]">
-                Built for Ghanaian freelancers: parse MoMo alerts, lock rent bills, protect your Dry Season fund, and know your exact Safe-to-Spend number.
+                Log income or spending, review how your money is split, and check which bills are due next. “Safe to Spend” is what remains after planned bills, savings, and tax.
               </p>
+              <p className="mt-3 text-[12px] leading-relaxed text-[#7A8189]">
+                Demo dashboard: balances and activity below are sample figures; no real account or provider sign-in is connected.
+              </p>
+              {demoProfile && (
+                <div className="mt-4 rounded-xl border border-[#DCE7F4] bg-[#F0F4FA] px-4 py-3 text-[13px] text-[#0F2942]">
+                  <span className="font-semibold">Your setup:</span>{' '}
+                  {demoProfile.occupation} · Average income GH₵{' '}
+                  {demoProfile.averageIncome.toLocaleString()} per month ·{' '}
+                  {demoBills.length} monthly {demoBills.length === 1 ? 'bill' : 'bills'} added
+                  {' '}({`GH₵ ${demoBillsTotal.toLocaleString()}`}) · Business costs GH₵{' '}
+                  {demoProfile.businessExpenses.toLocaleString()} · Tax reserve{' '}
+                  {demoProfile.taxReserveRate}%
+                </div>
+              )}
+              {demoAuthMethod && demoAuthMethod !== 'email' && (
+                <p className="mt-2 text-[12px] text-[#7A8189]">
+                  {demoAuthMethod} sign-in is a visual mock and has not authenticated you.
+                </p>
+              )}
             </div>
 
             <div className="flex items-center gap-3 shrink-0">
@@ -573,6 +636,44 @@ export default function DashboardPage() {
                 </span>
               </div>
             </div>
+          </div>
+
+          <div className="mt-5 rounded-2xl border border-[#DCE7F4] bg-[#F0F4FA] p-5 sm:p-6">
+            <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <h2 className="font-display text-[20px] font-bold text-[#0F2942]">
+                  Upcoming bill reminders
+                </h2>
+                <p className="mt-1 text-[12px] leading-relaxed text-[#3B5570]">
+                  Track monthly due dates here. This demo shows in-app reminders only; it does not send SMS or push alerts.
+                </p>
+              </div>
+              <span className="text-[11px] font-semibold text-[#1D4ED8]">
+                {reminderBills.length} {reminderBills.length === 1 ? 'bill' : 'bills'}
+              </span>
+            </div>
+
+            {reminderBills.length > 0 ? (
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {reminderBills.map((bill) => (
+                  <div key={bill.id} className="rounded-xl bg-white p-4">
+                    <p className="truncate text-[13px] font-semibold text-[#191C1F]">
+                      {bill.name}
+                    </p>
+                    <p className="mt-1 font-display text-[20px] font-bold tabular-nums text-[#0F2942]">
+                      GH₵ {bill.amount.toLocaleString()}
+                    </p>
+                    <p className="mt-2 text-[12px] font-semibold text-[#1D4ED8]">
+                      {bill.dueLabel}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-4 rounded-xl bg-white px-4 py-3 text-[13px] text-[#5A6068]">
+                Add monthly bills and due days during setup to see payment reminders here.
+              </p>
+            )}
           </div>
 
           {/* Inline Dry Season Rule Editor */}

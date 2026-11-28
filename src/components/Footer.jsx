@@ -17,10 +17,10 @@ export default function Footer() {
 
           <div className="flex flex-wrap items-center gap-4">
             <Link
-              to="/dashboard"
+              to="/sign-up"
               className="inline-flex items-center gap-2 rounded-full bg-[#191C1F] px-7 py-3.5 font-sans text-sm sm:text-base font-semibold text-white shadow-sm transition-colors hover:bg-neutral-800"
             >
-              <span>Open Volatility Dashboard</span>
+              <span>Create your account</span>
               <i className="hgi-stroke hgi-arrow-right-01 text-base leading-none"></i>
             </Link>
             <Link
