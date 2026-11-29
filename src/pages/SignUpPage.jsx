@@ -99,6 +99,9 @@ export default function SignUpPage() {
         <p className="mt-2 text-[14px] leading-relaxed text-[#5A6068]">
           Add a few details to see a dashboard shaped around how you earn and what you pay.
         </p>
+        <p className="mt-2 text-[12px] leading-relaxed text-[#5A6068]">
+          Demo only: phone verification and real account creation are not connected. Type your work in your own words; suggested costs stay editable.
+        </p>
 
         <div className="mt-6 grid grid-cols-3 gap-2" aria-label="Signup progress">
           {STEPS.map((title, index) => (
@@ -172,13 +175,13 @@ export default function SignUpPage() {
           {step === 1 && (
             <>
               <div>
-                <label htmlFor="occupation" className={labelClassName}>What is your occupation?</label>
+                <label htmlFor="occupation" className={labelClassName}>What work do you do?</label>
                 <input
                   id="occupation"
                   name="occupation"
                   value={income.occupation}
                   onChange={updateIncome('occupation')}
-                  placeholder="e.g. freelance designer, market trader"
+                  placeholder="e.g. Uber driver in Accra, freelance designer"
                   required
                   className={fieldClassName}
                 />

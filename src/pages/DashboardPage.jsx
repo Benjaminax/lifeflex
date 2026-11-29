@@ -1,1363 +1,1306 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
-import Navbar from '../components/Navbar.jsx';
-import Footer from '../components/Footer.jsx';
-import Loader from '../components/Loader.jsx';
-import FreelancerHub from '../components/FreelancerHub.jsx';
-import { AreaChart } from '../components/tremor/AreaChart.jsx';
-import { ProgressBar } from '../components/tremor/ProgressBar.jsx';
-import { CategoryBar } from '../components/tremor/CategoryBar.jsx';
-import creativeBgImg from '../assets/creative-bg.jpg';
+import { useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
-  INITIAL_CLIENTS,
-  INITIAL_GOALS,
-  INITIAL_TRANSACTIONS,
-  MOMO_SAMPLE_ALERTS,
-  loadStore,
-  parseMoMoSms,
-  parseVoiceNote,
-  saveStore,
-} from '../utils/freelancerFeatures.js';
+  ArrowDown, ArrowDownLeft, ArrowRight, ArrowUp, Banknote, Bell, Bike,
+  BriefcaseBusiness, Building2, Check, CheckCircle2, CircleHelp,
+  CreditCard, Download, Eye, EyeOff, FileText, Flame, Heart, Home,
+  Landmark, LockKeyhole, Plus, ReceiptText, ShieldCheck, Smartphone,
+  Sparkles, Target, TrendingUp, Wallet, X,
+} from 'lucide-react';
+import './DashboardPage.css';
 
-const INITIAL_INCOMES = [
-  { id: 1, month: 'Jun', amount: 3200, source: 'Creative Project', type: 'lean' },
-  { id: 2, month: 'Jul', amount: 5400, source: 'Brand Campaign', type: 'good' },
-  { id: 3, month: 'Aug', amount: 2800, source: 'Market Retainer', type: 'lean' },
-  { id: 4, month: 'Sep', amount: 6200, source: 'Design Milestones', type: 'good' },
-  { id: 5, month: 'Oct', amount: 3900, source: 'Consulting Retainer', type: 'average' },
-  { id: 6, month: 'Nov', amount: 4800, source: 'Current Period Inflow', type: 'good' },
+const STORAGE_KEY = 'lifeflex-budget-v1';
+const PROFILES = [
+  { id: 'driver', label: 'Driver', occupation: 'Ride-hailing driver', icon: Bike, tax: 5 },
+  { id: 'freelancer', label: 'Freelancer', occupation: 'Independent freelancer', icon: BriefcaseBusiness, tax: 5 },
+  { id: 'student', label: 'Student', occupation: 'Tertiary student', icon: Target, tax: 0 },
+  { id: 'salaried', label: 'Salaried', occupation: 'Salaried worker', icon: Building2, tax: 5 },
+  { id: 'trader', label: 'Trader', occupation: 'Market trader', icon: TrendingUp, tax: 5 },
+  { id: 'family', label: 'Family', occupation: 'Family household', icon: Home, tax: 0 },
 ];
 
-const INITIAL_COMMITMENTS = [
-  { id: 1, name: 'Studio & Apartment Rent', amount: 1200, dueDate: 'Due in 3 days', priority: 'High', status: 'Covered' },
-  { id: 2, name: 'Internet & Work Utilities', amount: 400, dueDate: 'Due in 6 days', priority: 'High', status: 'Covered' },
-  { id: 3, name: 'School Fees / Tuition', amount: 950, dueDate: 'Due in 18 days', priority: 'Medium', status: 'Pending' },
-  { id: 4, name: 'Equipment Loan Repayment', amount: 500, dueDate: 'Due in 24 days', priority: 'Medium', status: 'Pending' },
-];
+const daysAgo = (days) => {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  return date.toISOString().slice(0, 10);
+};
 
-const QUICK_PRESETS = [
-  { label: 'MTN MoMo (1,500)', amount: '1500', source: 'MTN MoMo', note: 'Website design deposit' },
-  { label: 'Brand Campaign', amount: '4800', source: 'Creative Retainer', note: 'Monthly retainer payout' },
-  { label: 'Quarterly Bonus', amount: '6400', source: 'Commission Payout', note: 'Q4 sales milestone' },
-];
+function getNextFriday() {
+  const date = new Date();
+  const daysUntilFriday = (5 - date.getDay() + 7) % 7 || 7;
+  date.setDate(date.getDate() + daysUntilFriday);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
 
-function getNextMonthlyDueLabel(day) {
-  if (!Number.isInteger(day) || day < 1 || day > 31) {
-    return 'Add a due day to schedule a reminder';
+function daysUntil(dateValue) {
+  if (!dateValue) return 1;
+  const [year, month, day] = dateValue.split('-').map(Number);
+  const target = new Date(year, month - 1, day);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.max(0, Math.ceil((target - today) / 86400000));
+}
+
+function parseCsvRow(row) {
+  const values = [];
+  let value = '';
+  let quoted = false;
+  for (let index = 0; index < row.length; index += 1) {
+    const character = row[index];
+    if (character === '"' && row[index + 1] === '"' && quoted) {
+      value += '"';
+      index += 1;
+    } else if (character === '"') {
+      quoted = !quoted;
+    } else if (character === ',' && !quoted) {
+      values.push(value.trim());
+      value = '';
+    } else {
+      value += character;
+    }
+  }
+  values.push(value.trim());
+  return values;
+}
+
+function parseStatementCsv(contents) {
+  const rows = contents.replace(/^\uFEFF/, '').split(/\r?\n/).filter((row) => row.trim());
+  if (rows.length < 2) throw new Error('The CSV needs a header row and at least one payment.');
+
+  const headers = parseCsvRow(rows[0]).map((header) => header.toLocaleLowerCase().replace(/[^a-z]/g, ''));
+  const payeeIndex = headers.findIndex((header) => ['payee', 'recipient', 'description', 'details', 'name'].includes(header));
+  const amountIndex = headers.findIndex((header) => ['amount', 'value', 'transactionamount'].includes(header));
+  const dateIndex = headers.findIndex((header) => ['date', 'transactiondate', 'paymentdate'].includes(header));
+  const channelIndex = headers.findIndex((header) => ['channel', 'source', 'provider'].includes(header));
+  if (payeeIndex < 0 || amountIndex < 0 || dateIndex < 0) {
+    throw new Error('CSV headers must include Recipient (or Description), Amount, and Date.');
   }
 
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const getDueDate = (monthOffset) => {
-    const month = now.getMonth() + monthOffset;
-    const year = now.getFullYear() + Math.floor(month / 12);
-    const normalizedMonth = ((month % 12) + 12) % 12;
-    const lastDay = new Date(year, normalizedMonth + 1, 0).getDate();
-    return new Date(year, normalizedMonth, Math.min(day, lastDay));
-  };
+  let skipped = 0;
+  const payments = rows.slice(1).flatMap((row, index) => {
+    const columns = parseCsvRow(row);
+    const amount = Number(columns[amountIndex]?.replace(/[^\d.-]/g, ''));
+    const rawDate = columns[dateIndex]?.trim();
+    const isoDate = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawDate || '');
+    const ghanaDate = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(rawDate || '');
+    const expectedDateParts = isoDate
+      ? [Number(isoDate[1]), Number(isoDate[2]) - 1, Number(isoDate[3])]
+      : ghanaDate
+        ? [Number(ghanaDate[3]), Number(ghanaDate[2]) - 1, Number(ghanaDate[1])]
+        : null;
+    const date = isoDate
+      ? new Date(...expectedDateParts)
+      : ghanaDate
+        ? new Date(...expectedDateParts)
+        : new Date(rawDate);
+    const payee = columns[payeeIndex]?.trim();
+    const dateIsValid = !Number.isNaN(date.getTime()) &&
+      (!expectedDateParts || (
+        date.getFullYear() === expectedDateParts[0] &&
+        date.getMonth() === expectedDateParts[1] &&
+        date.getDate() === expectedDateParts[2]
+      ));
+    if (!payee || !Number.isFinite(amount) || amount <= 0 || !dateIsValid) {
+      skipped += 1;
+      return [];
+    }
+    return [{
+      id: `statement-${Date.now()}-${index}`,
+      payee,
+      amount,
+      channel: columns[channelIndex]?.trim() || 'MoMo statement',
+      date: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
+    }];
+  });
+  if (!payments.length) throw new Error('No valid payment rows were found in this CSV.');
+  return { payments, skipped };
+}
 
-  let dueDate = getDueDate(0);
-  if (dueDate < today) dueDate = getDueDate(1);
+function createDemoPaymentHistory() {
+  return [
+    { id: 'demo-week-1', payee: 'Kofi Mensah', amount: 40, channel: 'MTN MoMo', date: daysAgo(14) },
+    { id: 'demo-week-2', payee: 'Kofi Mensah', amount: 40, channel: 'MTN MoMo', date: daysAgo(7) },
+    { id: 'demo-week-3', payee: 'Kofi Mensah', amount: 40, channel: 'MTN MoMo', date: daysAgo(0) },
+    { id: 'demo-month-1', payee: 'Ama Serwaa', amount: 100, channel: 'Bank transfer', date: daysAgo(60) },
+    { id: 'demo-month-2', payee: 'Ama Serwaa', amount: 100, channel: 'Bank transfer', date: daysAgo(30) },
+    { id: 'demo-month-3', payee: 'Ama Serwaa', amount: 100, channel: 'Bank transfer', date: daysAgo(0) },
+    { id: 'demo-day-1', payee: 'Yaw Boateng', amount: 15, channel: 'Telecel Cash', date: daysAgo(2) },
+    { id: 'demo-day-2', payee: 'Yaw Boateng', amount: 15, channel: 'Telecel Cash', date: daysAgo(1) },
+    { id: 'demo-day-3', payee: 'Yaw Boateng', amount: 15, channel: 'Telecel Cash', date: daysAgo(0) },
+  ];
+}
 
-  const daysUntilDue = Math.round((dueDate - today) / 86400000);
-  if (daysUntilDue === 0) return 'Due today';
-  if (daysUntilDue === 1) return 'Due tomorrow';
-  return `Due in ${daysUntilDue} days`;
+function getCadenceFromIntervals(intervals) {
+  const cadenceOptions = [
+    { name: 'Daily', target: 1, tolerance: 0.6 },
+    { name: 'Weekly', target: 7, tolerance: 1.5 },
+    { name: 'Monthly', target: 30, tolerance: 3 },
+  ];
+  const average = intervals.reduce((sum, value) => sum + value, 0) / intervals.length;
+  return cadenceOptions.find(({ target, tolerance }) =>
+    Math.abs(average - target) <= tolerance &&
+    intervals.every((value) => Math.abs(value - target) <= tolerance)
+  )?.name || null;
+}
+
+function findRecurringPatterns(payments) {
+  const groups = payments.reduce((result, payment) => {
+    const key = payment.payee.trim().toLocaleLowerCase();
+    if (!key) return result;
+    result[key] = [...(result[key] || []), payment];
+    return result;
+  }, {});
+
+  return Object.values(groups).flatMap((items) => {
+    const ordered = [...items].sort((a, b) => new Date(a.date) - new Date(b.date));
+    if (ordered.length < 3) return [];
+    const intervals = ordered.slice(1).map((payment, index) =>
+      Math.round((new Date(payment.date) - new Date(ordered[index].date)) / 86400000)
+    );
+    const cadence = getCadenceFromIntervals(intervals);
+    if (!cadence) return [];
+    const averageAmount = ordered.reduce((sum, payment) => sum + Number(payment.amount), 0) / ordered.length;
+    const amountsAreSimilar = ordered.every((payment) =>
+      Math.abs(Number(payment.amount) - averageAmount) <= Math.max(2, averageAmount * 0.2)
+    );
+    if (!amountsAreSimilar) return [];
+    return [{
+      id: `${ordered[0].payee}-${cadence}`.toLocaleLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      name: ordered[0].payee,
+      amount: Math.round(averageAmount * 100) / 100,
+      cadence,
+      channel: ordered[ordered.length - 1].channel,
+      occurrences: ordered.length,
+      latestDate: ordered[ordered.length - 1].date,
+    }];
+  });
+}
+
+function CompanyLogo({ name, domain }) {
+  const [unavailable, setUnavailable] = useState(false);
+  const publishableKey = import.meta.env.VITE_LOGO_DEV_PUBLISHABLE_KEY;
+  const initials = name.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
+  if ((!domain && !publishableKey) || unavailable) {
+    return <span className="lf-company-logo-fallback" role="img" aria-label={`${name} logo`}>{initials}</span>;
+  }
+  const identifier = domain || `name/${encodeURIComponent(name)}`;
+  const logoUrl = publishableKey
+    ? `https://img.logo.dev/${identifier}?token=${encodeURIComponent(publishableKey)}&size=80&format=png`
+    : `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
+  return <img
+    className="lf-company-logo"
+    src={logoUrl}
+    alt={`${name} logo`}
+    loading="lazy"
+    referrerPolicy="no-referrer"
+    onError={() => setUnavailable(true)}
+  />;
+}
+
+const STOCKS = [
+  { name: 'MTN Ghana', ticker: 'MTNGH', domain: 'mtn.com' },
+  { name: 'GCB Bank', ticker: 'GCB', domain: 'gcbbank.com' },
+  { name: 'Ecobank Ghana', ticker: 'EGH', domain: 'ecobank.com' },
+];
+
+function getCompanyDomain(name) {
+  const value = String(name || '').toLocaleLowerCase();
+  if (value.includes('mtn')) return 'mtn.com';
+  if (value.includes('telecel') || value.includes('vodafone')) return 'telecel.com.gh';
+  if (value.includes('ecobank')) return 'ecobank.com';
+  if (value.includes('gcb')) return 'gcbbank.com';
+  if (value.includes('youtube')) return 'youtube.com';
+  return '';
+}
+
+const PROFILE_ESSENTIALS = {
+  driver: [
+    { id: 'food', name: 'Food', type: 'Essential', target: 400, priority: 1, due: 'Today' },
+    { id: 'transport', name: 'Transport', type: 'Essential', target: 200, priority: 2, due: 'Today' },
+    { id: 'rent', name: 'Rent', type: 'Essential', target: 800, priority: 3, due: 'Nov 30' },
+  ],
+  freelancer: [
+    { id: 'rent', name: 'Rent', type: 'Essential', target: 800, priority: 1, due: 'Nov 30' },
+    { id: 'internet', name: 'Internet & data', type: 'Essential', target: 150, priority: 2, due: 'Nov 28' },
+    { id: 'food', name: 'Food', type: 'Essential', target: 400, priority: 3, due: 'Today' },
+  ],
+  student: [
+    { id: 'school', name: 'School fees', type: 'Essential', target: 900, priority: 1, due: 'Semester' },
+    { id: 'transport', name: 'Transport', type: 'Essential', target: 200, priority: 2, due: 'Today' },
+    { id: 'food', name: 'Food', type: 'Essential', target: 300, priority: 3, due: 'Today' },
+  ],
+  salaried: [
+    { id: 'rent', name: 'Rent', type: 'Essential', target: 1200, priority: 1, due: 'Nov 30' },
+    { id: 'utilities', name: 'Utilities', type: 'Essential', target: 250, priority: 2, due: 'Nov 28' },
+    { id: 'food', name: 'Food', type: 'Essential', target: 500, priority: 3, due: 'Today' },
+  ],
+  trader: [
+    { id: 'stock', name: 'Business stock', type: 'Essential', target: 500, priority: 1, due: 'Today' },
+    { id: 'stall', name: 'Stall & transport', type: 'Essential', target: 250, priority: 2, due: 'Nov 30' },
+    { id: 'food', name: 'Food', type: 'Essential', target: 400, priority: 3, due: 'Today' },
+  ],
+  family: [
+    { id: 'food', name: 'Household food', type: 'Essential', target: 800, priority: 1, due: 'Today' },
+    { id: 'rent', name: 'Rent', type: 'Essential', target: 1000, priority: 2, due: 'Nov 30' },
+    { id: 'utilities', name: 'Utilities', type: 'Essential', target: 250, priority: 3, due: 'Nov 28' },
+  ],
+};
+
+function getJobCostSuggestions(jobTitle) {
+  const job = jobTitle.toLocaleLowerCase();
+  let profileId = 'freelancer';
+  let costs = [
+    { id: 'data-tools', name: 'Internet and data', amount: 120 },
+    { id: 'software-tools', name: 'Tools or software', amount: 100 },
+    { id: 'transport-tools', name: 'Transport to work', amount: 80 },
+  ];
+
+  if (/driver|taxi|uber|bolt|delivery|courier|rider/.test(job)) {
+    profileId = 'driver';
+    costs = [
+      { id: 'fuel', name: 'Fuel', amount: 600 },
+      { id: 'data', name: 'Data', amount: 100 },
+      { id: 'installment', name: 'Vehicle installment', amount: 200 },
+      { id: 'upkeep', name: 'Vehicle upkeep reserve', amount: 100 },
+    ];
+  } else if (/student|university|college|tertiary/.test(job)) {
+    profileId = 'student';
+    costs = [
+      { id: 'school', name: 'School fees', amount: 300 },
+      { id: 'student-transport', name: 'Transport', amount: 100 },
+      { id: 'student-data', name: 'Phone and data', amount: 60 },
+    ];
+  } else if (/trader|market|shop|vendor/.test(job)) {
+    profileId = 'trader';
+    costs = [
+      { id: 'stock', name: 'Business stock', amount: 300 },
+      { id: 'stall', name: 'Stall and transport', amount: 100 },
+      { id: 'packaging', name: 'Packaging', amount: 50 },
+    ];
+  } else if (/salary|salaried|office|employee/.test(job)) {
+    profileId = 'salaried';
+    costs = [
+      { id: 'commute', name: 'Commute', amount: 120 },
+      { id: 'work-meals', name: 'Work meals', amount: 80 },
+      { id: 'work-data', name: 'Work phone and data', amount: 50 },
+    ];
+  } else if (/family|household|caregiver/.test(job)) {
+    profileId = 'family';
+    costs = [
+      { id: 'household-food', name: 'Household food', amount: 500 },
+      { id: 'household-transport', name: 'Household transport', amount: 100 },
+      { id: 'household-utilities', name: 'Work-related utilities', amount: 80 },
+    ];
+  }
+
+  return { profileId, costs: costs.map((cost) => ({ ...cost, selected: true })) };
+}
+
+const INITIAL = {
+  profile: 'driver',
+  jobTitle: 'Ride-hailing driver',
+  month: 'November',
+  paydayAmount: 1500,
+  workCosts: 1000,
+  workCostItems: [
+    { id: 'fuel', name: 'Fuel', amount: 600 },
+    { id: 'data', name: 'Data', amount: 100 },
+    { id: 'installment', name: 'Vehicle installment', amount: 200 },
+    { id: 'upkeep', name: 'Vehicle upkeep reserve', amount: 100 },
+  ],
+  categories: [
+    { id: 'food', name: 'Food', type: 'Essential', target: 400, allocated: 400, priority: 1, due: 'Today' },
+    { id: 'transport', name: 'Transport', type: 'Essential', target: 200, allocated: 100, priority: 2, due: 'Today' },
+    { id: 'rent', name: 'Rent', type: 'Essential', target: 800, allocated: 0, priority: 3, due: 'Nov 30' },
+  ],
+  carryForward: 900,
+  taxRate: 5,
+  savingsRate: 10,
+  investingRate: 5,
+  savingsPaused: true,
+  goals: [
+    { id: 'buffer', name: 'Rainy day fund', target: 3000, balance: 680, kind: 'Savings', locked: true },
+    { id: 'license', name: 'Vehicle licence', target: 1200, balance: 360, kind: 'Savings', locked: false },
+  ],
+  subscriptions: [
+    { id: 'sub-1', name: 'YouTube Premium', amount: 41.99, cadence: 'Monthly', nextDate: 'Dec 4', status: 'Active', reminder: true, domain: 'youtube.com' },
+    { id: 'sub-2', name: 'MTN Data bundle', amount: 50, cadence: 'Monthly', nextDate: 'Dec 8', status: 'Active', reminder: true, domain: 'mtn.com' },
+  ],
+  transactions: [],
+  paymentHistory: createDemoPaymentHistory(),
+  incomingAlerts: [
+    { id: 'income-demo-1', source: 'MTN MoMo', amount: 1500, date: 'Today', status: 'New' },
+  ],
+  lastSplit: { tax: 0, savings: 0, investing: 0, safeToSpend: 0 },
+  nextPaydayDate: getNextFriday(),
+  allowance: { amount: 0, date: '' },
+  roundUpSavings: 0,
+  joinedChallenges: [],
+  streak: 2,
+  lastCheckin: '',
+  consent: false,
+  consentLog: [],
+  supportTickets: [],
+};
+
+function readSaved() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    return saved ? { ...INITIAL, ...saved } : INITIAL;
+  } catch {
+    return INITIAL;
+  }
+}
+
+const money = (value) => `GH₵ ${Number(value || 0).toLocaleString('en-GH', { maximumFractionDigits: 2 })}`;
+const todayLabel = () => new Date().toLocaleDateString('en-GH', { day: 'numeric', month: 'short', year: 'numeric' });
+const getCoverageStatus = (item) => item.allocated >= item.target
+  ? 'Covered'
+  : item.allocated > 0
+    ? 'Partly covered'
+    : 'Still needed';
+
+function IconButton({ label, onClick, children, className = '' }) {
+  return <button aria-label={label} title={label} className={`lf-icon-button ${className}`} onClick={onClick}>{children}</button>;
+}
+
+function Meter({ value, max, tone = 'blue' }) {
+  return <div className={`lf-meter lf-meter-${tone}`} role="progressbar" aria-valuenow={value} aria-valuemin="0" aria-valuemax={max}>
+    <span style={{ width: `${Math.min(100, max ? (value / max) * 100 : 0)}%` }} />
+  </div>;
 }
 
 export default function DashboardPage() {
   const location = useLocation();
-  const demoProfile = location.state?.demoProfile;
-  const demoAuthMethod = location.state?.demoAuthMethod;
-  const demoBills = demoProfile?.bills ?? [];
-  const demoBillsTotal = demoBills.reduce((total, bill) => total + bill.amount, 0);
-  const saved = loadStore();
+  const [data, setData] = useState(readSaved);
+  const [tab, setTab] = useState('Home');
+  const [online, setOnline] = useState(navigator.onLine);
+  const [paydayOpen, setPaydayOpen] = useState(false);
+  const [paydayAmount, setPaydayAmount] = useState(String(data.paydayAmount));
+  const [workCosts, setWorkCosts] = useState(String(data.workCosts));
+  const [driverCosts, setDriverCosts] = useState(data.workCostItems || INITIAL.workCostItems);
+  const [jobSetupOpen, setJobSetupOpen] = useState(false);
+  const [jobInput, setJobInput] = useState(data.jobTitle || '');
+  const [suggestedCosts, setSuggestedCosts] = useState([]);
+  const [detectedProfile, setDetectedProfile] = useState(data.profile);
+  const [manualCostName, setManualCostName] = useState('');
+  const [manualCostAmount, setManualCostAmount] = useState('');
+  const [showBalances, setShowBalances] = useState(true);
+  const [goalLocked, setGoalLocked] = useState(false);
+  const [spendOpen, setSpendOpen] = useState(false);
+  const [spendAmount, setSpendAmount] = useState('');
+  const [roundUpPurchase, setRoundUpPurchase] = useState('');
+  const [statementBusy, setStatementBusy] = useState(false);
+  const [payment, setPayment] = useState(null);
+  const [notice, setNotice] = useState('');
+  const [newGoal, setNewGoal] = useState(false);
+  const [goalName, setGoalName] = useState('');
+  const [goalTarget, setGoalTarget] = useState('');
+  const [goalAmount, setGoalAmount] = useState({});
+  const [investProduct, setInvestProduct] = useState('Treasury bills');
+  const [selectedStock, setSelectedStock] = useState(STOCKS[0]);
+  const [investmentAmount, setInvestmentAmount] = useState('10');
+  const [addPlanItem, setAddPlanItem] = useState(false);
+  const [planName, setPlanName] = useState('');
+  const [planAmount, setPlanAmount] = useState('');
+  const [planType, setPlanType] = useState('Essential');
+  const [planDueDate, setPlanDueDate] = useState('');
+  const [planInterestRate, setPlanInterestRate] = useState('');
+  const [newSubscription, setNewSubscription] = useState(false);
+  const [subscriptionName, setSubscriptionName] = useState('');
+  const [subscriptionAmount, setSubscriptionAmount] = useState('');
+  const [subscriptionDate, setSubscriptionDate] = useState('');
+  const [subscriptionCadence, setSubscriptionCadence] = useState('Monthly');
+  const [paymentRecordOpen, setPaymentRecordOpen] = useState(false);
+  const [paymentPayee, setPaymentPayee] = useState('');
+  const [paymentRecordAmount, setPaymentRecordAmount] = useState('');
+  const [paymentRecordChannel, setPaymentRecordChannel] = useState('MTN MoMo');
+  const [paymentRecordDate, setPaymentRecordDate] = useState(daysAgo(0));
+  const [connectionOpen, setConnectionOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [supportMessage, setSupportMessage] = useState('');
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [showConsentLog, setShowConsentLog] = useState(false);
+  const [checkedPayment, setCheckedPayment] = useState(false);
 
-  const [incomes, setIncomes] = useState(saved?.incomes || INITIAL_INCOMES);
-  const [commitments] = useState(INITIAL_COMMITMENTS);
-  const reminderBills = demoProfile
-    ? demoBills.map((bill, index) => ({
-        id: `profile-bill-${index}`,
-        name: bill.name,
-        amount: bill.amount,
-        dueLabel: getNextMonthlyDueLabel(bill.dueDay),
-      }))
-    : commitments.map((bill) => ({
-        id: bill.id,
-        name: bill.name,
-        amount: bill.amount,
-        dueLabel: bill.dueDate,
-      }));
-  const [clients, setClients] = useState(saved?.clients || INITIAL_CLIENTS);
-  const [goals, setGoals] = useState(saved?.goals || INITIAL_GOALS);
-  const [transactions, setTransactions] = useState(saved?.transactions || INITIAL_TRANSACTIONS);
+  const profile = PROFILES.find((item) => item.id === data.profile) || PROFILES[0];
+  const Icon = profile.icon;
+  const supportPhoneNumber = String(import.meta.env.VITE_SUPPORT_WHATSAPP_NUMBER || '').replace(/\D/g, '');
+  const supportWhatsAppLink = supportPhoneNumber
+    ? `https://wa.me/${supportPhoneNumber}?text=${encodeURIComponent(data.supportTickets[0] ? `LifeFlex ticket ${data.supportTickets[0].id}` : 'LifeFlex support request')}`
+    : '';
+  const appliedWorkCosts = Number(workCosts) || 0;
+  const netProfit = Math.max(0, (Number(paydayAmount) || 0) - appliedWorkCosts);
+  const availableToday = Math.max(0, Number(data.lastSplit?.safeToSpend) || 0);
+  const daysToPayday = daysUntil(data.nextPaydayDate);
+  const safePerDay = Math.floor(availableToday / Math.max(1, daysToPayday));
+  const startingSafeToSpend = Number(data.lastSplit?.startingSafeToSpend) || 0;
+  const safeIsLow = startingSafeToSpend > 0 && availableToday <= startingSafeToSpend * 0.25;
+  const investmentRoom = Math.max(0, Number(data.lastSplit?.investing) || 0) + availableToday;
+  const currentTransactions = data.transactions.slice(0, 4);
+  const recurringPatterns = useMemo(() => findRecurringPatterns(data.paymentHistory || []), [data.paymentHistory]);
+  const totalSubscriptions = data.subscriptions
+    .filter((item) => item.status !== 'Cancelled')
+    .reduce((sum, item) => {
+      const monthlyFactor = item.cadence === 'Daily' ? 30 : item.cadence === 'Weekly' ? 52 / 12 : 1;
+      return sum + Number(item.amount) * monthlyFactor;
+    }, 0);
 
-  // Offline / Lite Mode & Sync Queue
-  const [isOfflineMode, setIsOfflineMode] = useState(!navigator.onLine);
-  const [pendingSyncCount, setPendingSyncCount] = useState(saved?.pendingSyncCount || 0);
-  const [showLiteModal, setShowLiteModal] = useState(false);
-
-  // Weekly Check-In System
-  const [checkInChannel, setCheckInChannel] = useState(saved?.checkInChannel || 'WhatsApp');
-  const [checkInStatus, setCheckInStatus] = useState('pending'); // 'pending' | 'answered'
-
-  // Logger Mode & Form State
-  const [logMode, setLogMode] = useState('income'); // 'income' | 'expense'
-  const [newAmount, setNewAmount] = useState('4800');
-  const [newSource, setNewSource] = useState('MTN MoMo');
-  const [newClient, setNewClient] = useState(INITIAL_CLIENTS[0].name);
-  const [newNote, setNewNote] = useState('');
-  const [isBusinessExpense, setIsBusinessExpense] = useState(true);
-  const [newDate, setNewDate] = useState('Today');
-  const [isCalculating, setIsCalculating] = useState(false);
-
-  // MoMo SMS Parser State
-  const [showSmsParser, setShowSmsParser] = useState(false);
-  const [smsInput, setSmsInput] = useState('');
-  const [detectedMomo, setDetectedMomo] = useState(null);
-
-  // Voice-to-Text State
-  const [isListening, setIsListening] = useState(false);
-  const [voiceFeedback, setVoiceFeedback] = useState('');
-  const amountInputRef = useRef(null);
-
-  // Dual-Mode Allocations: 'flexible' (%) vs 'fixed' (locked GH₵)
-  const [allocationMode, setAllocationMode] = useState(saved?.allocationMode || 'flexible');
-  const [commitmentsWeight, setCommitmentsWeight] = useState(30);
-  const [essentialsWeight, setEssentialsWeight] = useState(30);
-  const [savingsWeight, setSavingsWeight] = useState(25);
-  const [flexibilityWeight, setFlexibilityWeight] = useState(15);
-
-  const [fixedAmounts, setFixedAmounts] = useState(
-    saved?.fixedAmounts || {
-      commitments: 500,
-      essentials: 650,
-      savings: 400,
-    }
-  );
-  const [fixedPaidStatus, setFixedPaidStatus] = useState(
-    saved?.fixedPaidStatus || {
-      commitments: false,
-      essentials: false,
-      savings: false,
-    }
-  );
-
-  // Feast or Famine ("Dry Season") Buffer Rule
-  const [drySeasonThreshold, setDrySeasonThreshold] = useState(saved?.drySeasonThreshold ?? 2500);
-  const [drySeasonPercent, setDrySeasonPercent] = useState(saved?.drySeasonPercent ?? 15);
-  const [drySeasonFund, setDrySeasonFund] = useState(saved?.drySeasonFund ?? 3450);
-  const [showDrySeasonEditor, setShowDrySeasonEditor] = useState(false);
-
-  // Tax Rate
-  const [taxRate, setTaxRate] = useState(saved?.taxRate ?? 5);
-
-  // Persist to localStorage (Offline-first)
   useEffect(() => {
-    saveStore({
-      incomes,
-      clients,
-      goals,
-      transactions,
-      pendingSyncCount,
-      checkInChannel,
-      allocationMode,
-      fixedAmounts,
-      fixedPaidStatus,
-      drySeasonThreshold,
-      drySeasonPercent,
-      drySeasonFund,
-      taxRate,
-    });
-  }, [
-    incomes,
-    clients,
-    goals,
-    transactions,
-    pendingSyncCount,
-    checkInChannel,
-    allocationMode,
-    fixedAmounts,
-    fixedPaidStatus,
-    drySeasonThreshold,
-    drySeasonPercent,
-    drySeasonFund,
-    taxRate,
-  ]);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch { setNotice('Storage is unavailable. Changes may not persist.'); }
+  }, [data]);
 
-  // Listen to browser online/offline events
   useEffect(() => {
-    const goOnline = () => {
-      setIsOfflineMode(false);
-      setPendingSyncCount(0);
-    };
-    const goOffline = () => setIsOfflineMode(true);
-    window.addEventListener('online', goOnline);
-    window.addEventListener('offline', goOffline);
+    const setStatus = () => setOnline(navigator.onLine);
+    window.addEventListener('online', setStatus);
+    window.addEventListener('offline', setStatus);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {
+        setNotice('Offline support could not start. You can keep using the app while online.');
+      });
+    }
     return () => {
-      window.removeEventListener('online', goOnline);
-      window.removeEventListener('offline', goOffline);
+      window.removeEventListener('online', setStatus);
+      window.removeEventListener('offline', setStatus);
     };
   }, []);
 
-  const parsedAmount = Math.max(0, parseFloat(newAmount) || 0);
-
-  // Dual-Mode Allocation Calculations
-  const allocatedCommitments =
-    allocationMode === 'flexible'
-      ? Math.round(parsedAmount * (commitmentsWeight / 100))
-      : fixedAmounts.commitments;
-  const allocatedEssentials =
-    allocationMode === 'flexible'
-      ? Math.round(parsedAmount * (essentialsWeight / 100))
-      : fixedAmounts.essentials;
-  const allocatedSavings =
-    allocationMode === 'flexible'
-      ? Math.round(parsedAmount * (savingsWeight / 100))
-      : fixedAmounts.savings;
-
-  const fixedLockedTotal =
-    allocationMode === 'fixed'
-      ? (fixedPaidStatus.commitments ? 0 : fixedAmounts.commitments) +
-        (fixedPaidStatus.essentials ? 0 : fixedAmounts.essentials) +
-        (fixedPaidStatus.savings ? 0 : fixedAmounts.savings)
-      : allocatedCommitments + allocatedEssentials + allocatedSavings;
-
-  const allocatedFlexibility =
-    allocationMode === 'flexible'
-      ? Math.round(parsedAmount * (flexibilityWeight / 100))
-      : Math.max(0, parsedAmount - fixedLockedTotal);
-
-  // Tax & Business Expenses
-  const businessExpensesTotal = transactions
-    .filter((t) => t.type === 'expense' && t.isBusinessExpense)
-    .reduce((acc, t) => acc + t.amount, 0);
-  const taxReserveTotal = Math.round(parsedAmount * (taxRate / 100));
-
-  // Dry Season Auto-Sweep Preview
-  const drySeasonSweep =
-    parsedAmount > drySeasonThreshold
-      ? Math.round(parsedAmount * (drySeasonPercent / 100))
-      : 0;
-
-  // "Safe to Spend" Number = Current inflow/balance minus locked fixed allocations, dry season sweep, and tax reserve
-  const safeToSpend = Math.max(
-    0,
-    parsedAmount - fixedLockedTotal - drySeasonSweep - taxReserveTotal
-  );
-
-  // Volatility metrics
-  const totalAmount = incomes.reduce((acc, curr) => acc + curr.amount, 0);
-  const averageMonth = Math.round(totalAmount / incomes.length);
-  const lowestMonth = Math.min(...incomes.map((i) => i.amount));
-  const currentInflow = incomes[incomes.length - 1].amount;
-  const isGoodMonth = currentInflow >= averageMonth;
-
-  const handleLogEvent = (e) => {
-    e.preventDefault();
-    if (!parsedAmount) return;
-    setIsCalculating(true);
-
-    setTimeout(() => {
-      if (logMode === 'income') {
-        const monthNames = ['Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May'];
-        const nextMonth = monthNames[incomes.length % monthNames.length];
-        const newEntry = {
-          id: Date.now(),
-          month: nextMonth,
-          amount: parsedAmount,
-          source: newSource,
-          type: parsedAmount >= averageMonth ? 'good' : 'lean',
-        };
-        setIncomes((prev) => [...prev.slice(1), newEntry]);
-
-        // Update Dry Season Fund if above threshold
-        if (parsedAmount > drySeasonThreshold) {
-          const sweep = Math.round(parsedAmount * (drySeasonPercent / 100));
-          setDrySeasonFund((prev) => prev + sweep);
-        }
-
-        // Update Client Tracker
-        if (newClient) {
-          setClients((prev) =>
-            prev.map((c) =>
-              c.name === newClient
-                ? {
-                    ...c,
-                    totalPaid: c.totalPaid + parsedAmount,
-                    paymentsCount: c.paymentsCount + 1,
-                    lastPaid: 'Just now',
-                  }
-                : c
-            )
-          );
-        }
+  useEffect(() => {
+    if (location.state?.demoProfile) {
+      const demo = location.state.demoProfile;
+      const jobTitle = String(demo.occupation || '').trim();
+      if (jobTitle) {
+        const suggestions = getJobCostSuggestions(jobTitle);
+        const nextProfile = PROFILES.find((item) => item.id === suggestions.profileId) || PROFILES[1];
+        const suggestedTotal = suggestions.costs.reduce((sum, item) => sum + item.amount, 0);
+        const signupBills = (demo.bills || [])
+          .filter((bill) => bill.name && Number(bill.amount) > 0)
+          .map((bill, index) => ({
+            id: `signup-bill-${index}`,
+            name: bill.name,
+            type: 'Essential',
+            target: Number(bill.amount),
+            allocated: 0,
+            priority: index + 1,
+            due: bill.dueDay ? `Day ${bill.dueDay}` : 'Set a date',
+          }));
+        setDriverCosts(suggestions.costs);
+        setWorkCosts(String(suggestedTotal));
+        setData((current) => ({
+          ...current,
+          profile: nextProfile.id,
+          jobTitle,
+          taxRate: nextProfile.id === 'student' ? 0 : Number(demo.taxReserveRate ?? nextProfile.tax),
+          workCostItems: suggestions.costs,
+          workCosts: suggestedTotal,
+          categories: signupBills.length ? signupBills : PROFILE_ESSENTIALS[nextProfile.id].map((item) => ({ ...item, allocated: 0 })),
+          carryForward: 0,
+          savingsPaused: false,
+          lastSplit: { tax: 0, savings: 0, investing: 0, safeToSpend: 0, startingSafeToSpend: 0 },
+        }));
       }
+    }
+  }, [location.state]);
 
-      // Add Transaction Note Entry
-      const tx = {
-        id: `tx-${Date.now()}`,
-        type: logMode,
-        amount: parsedAmount,
-        source: newSource,
-        client: logMode === 'income' ? newClient : '',
-        note: newNote.trim() || (logMode === 'income' ? `${newSource} inflow` : 'Logged expense'),
-        date: newDate || 'Today',
-        isBusinessExpense: logMode === 'expense' ? isBusinessExpense : false,
-      };
-      setTransactions((prev) => [tx, ...prev]);
+  const updateData = (changes) => setData((current) => ({ ...current, ...changes }));
+  const updateCategory = (id, changes) => updateData({
+    categories: data.categories.map((item) => item.id === id ? { ...item, ...changes } : item),
+  });
+  const pushTransaction = (entry) => updateData({ transactions: [{ id: `${Date.now()}`, date: todayLabel(), ...entry }, ...data.transactions] });
 
-      if (isOfflineMode) {
-        setPendingSyncCount((c) => c + 1);
-      }
-
-      setNewNote('');
-      setDetectedMomo(null);
-      setCheckInStatus('answered');
-      setIsCalculating(false);
-    }, 350);
+  const loadLeanMonth = () => {
+    setPaydayAmount('500');
+    setWorkCosts('0');
+    setDriverCosts(INITIAL.workCostItems);
+    setData((current) => ({
+      ...current,
+      profile: 'driver',
+      jobTitle: 'Ride-hailing driver',
+      month: 'Lean month',
+      paydayAmount: 500,
+      workCosts: 0,
+      workCostItems: INITIAL.workCostItems,
+      categories: PROFILE_ESSENTIALS.driver.map((item) => ({
+        ...item,
+        allocated: item.id === 'food' ? 400 : item.id === 'transport' ? 100 : 0,
+      })),
+      carryForward: 900,
+      taxRate: 5,
+      savingsPaused: true,
+      lastSplit: { tax: 0, savings: 0, investing: 0, safeToSpend: 0 },
+    }));
+    setNotice('Lean-month plan loaded. GH₵ 900 in essential costs carries forward.');
   };
 
-  // MoMo SMS Detection Handler
-  const handleParseSms = (textToParse) => {
-    const parsed = parseMoMoSms(textToParse);
-    if (parsed) {
-      setDetectedMomo(parsed);
-      setLogMode('income');
-      setNewAmount(String(parsed.amount));
-      setNewSource(parsed.network);
-      setNewNote(parsed.note);
+  const runPayday = (event) => {
+    event.preventDefault();
+    const wasLeanMonth = data.month === 'Lean month';
+    const profit = netProfit;
+    let remaining = profit;
+    const priorities = [...data.categories].sort((a, b) => a.priority - b.priority);
+    const allocatedById = {};
+    let gaps = 0;
+    priorities.forEach((item) => {
+      const alreadyCovered = data.month === 'Lean month' ? 0 : Number(item.allocated) || 0;
+      const amount = Math.min(Math.max(0, item.target - alreadyCovered), remaining);
+      allocatedById[item.id] = alreadyCovered + amount;
+      remaining -= amount;
+      gaps += Math.max(0, item.target - allocatedById[item.id]);
+    });
+    const tax = gaps > 0 || profile.id === 'student' ? 0 : Math.min(remaining, Math.round(profit * (data.taxRate / 100)));
+    remaining -= tax;
+    const savings = gaps ? 0 : Math.min(remaining, Math.round(profit * (data.savingsRate / 100)));
+    remaining -= savings;
+    const investing = gaps ? 0 : Math.min(remaining, Math.round(profit * (data.investingRate / 100)));
+    remaining -= investing;
+    const split = {
+      tax,
+      savings,
+      investing,
+      safeToSpend: gaps ? 0 : Math.max(0, remaining),
+      startingSafeToSpend: gaps ? 0 : Math.max(0, remaining),
+    };
+    setData((current) => ({
+      ...current,
+      month: 'November',
+      paydayAmount: Number(paydayAmount) || 0,
+      workCosts: appliedWorkCosts,
+      workCostItems: driverCosts,
+      categories: current.categories.map((item) => ({ ...item, allocated: allocatedById[item.id] ?? item.allocated ?? 0 })),
+      carryForward: gaps,
+      savingsPaused: gaps > 0,
+      lastSplit: split,
+    }));
+    if (wasLeanMonth) {
+      const savedWorkCosts = (data.workCostItems || INITIAL.workCostItems).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+      setPaydayAmount(String(INITIAL.paydayAmount));
+      setWorkCosts(String(savedWorkCosts));
+    }
+    pushTransaction({ label: `${profile.label} payout`, amount: Number(paydayAmount) || 0, detail: `${money(Number(paydayAmount) || 0)} payout · ${money(appliedWorkCosts)} work costs · ${money(profit)} profit`, status: 'Recorded' });
+    setPaydayOpen(false);
+    const approvalAmount = savings + investing;
+    if (!gaps && approvalAmount >= 5) {
+      openPayment({
+        id: `split-${Date.now()}`,
+        name: 'Savings and investment allocation · simulated',
+        amount: approvalAmount,
+        kind: 'Savings and investment allocation',
+      });
+      setNotice('Split calculated. Review the simulated savings and investment approval.');
+    } else {
+      setNotice(gaps
+        ? `Plan updated. ${money(gaps)} in essentials carries forward; saving and investing are paused.`
+        : `Payday planned: ${money(profit)} allocated by priority.`);
     }
   };
 
-  // Voice-to-Text Handler (Web Speech API)
-  const handleVoiceInput = () => {
-    const SpeechRecognition =
-      window.SpeechRecognition || window.webkitSpeechRecognition;
+  const moveCategory = (id, direction) => {
+    const items = [...data.categories].sort((a, b) => a.priority - b.priority);
+    const index = items.findIndex((item) => item.id === id);
+    const next = index + direction;
+    if (next < 0 || next >= items.length) return;
+    [items[index], items[next]] = [items[next], items[index]];
+    updateData({ categories: items.map((item, order) => ({ ...item, priority: order + 1 })) });
+  };
 
-    if (!SpeechRecognition) {
-      // Graceful demo fallback for unsupported browsers
-      const demo = 'Received 500 from John for the flyer';
-      const parsed = parseVoiceNote(demo);
-      setNewNote(parsed.note);
-      if (parsed.amount) setNewAmount(String(parsed.amount));
-      setVoiceFeedback('Voice demo filled (Speech API not supported in this browser).');
+  const addCategory = (event) => {
+    event.preventDefault();
+    if (!planName.trim() || !Number(planAmount)) return;
+    updateData({ categories: [...data.categories, {
+      id: `plan-${Date.now()}`,
+      name: planName.trim(),
+      type: planType,
+      target: Number(planAmount),
+      allocated: 0,
+      priority: data.categories.length + 1,
+      due: planDueDate || 'Set a date',
+      dueDate: planDueDate,
+      ...(planType === 'High-interest debt' ? { interestRate: Number(planInterestRate) || 0 } : {}),
+    }] });
+    setPlanName('');
+    setPlanAmount('');
+    setPlanType('Essential');
+    setPlanDueDate('');
+    setPlanInterestRate('');
+    setAddPlanItem(false);
+    setNotice('Priority added to your plan.');
+  };
+
+  const createGoal = (event) => {
+    event.preventDefault();
+    if (!goalName.trim() || !Number(goalTarget)) return;
+    updateData({ goals: [...data.goals, { id: `goal-${Date.now()}`, name: goalName.trim(), target: Number(goalTarget), balance: 0, kind: 'Savings', locked: goalLocked }] });
+    setGoalName('');
+    setGoalTarget('');
+    setGoalLocked(false);
+    setNewGoal(false);
+  };
+
+  const addRoundUp = () => {
+    const purchase = Number(roundUpPurchase);
+    if (!Number.isFinite(purchase) || purchase <= 0) {
+      setNotice('Enter a purchase amount greater than zero.');
       return;
     }
-
-    const recognition = new SpeechRecognition();
-    recognition.lang = 'en-GH';
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-
-    setIsListening(true);
-    setVoiceFeedback('Listening... say e.g. "Received 500 from John for the flyer"');
-
-    recognition.onresult = (event) => {
-      const transcript = event.results[0][0].transcript;
-      const parsed = parseVoiceNote(transcript);
-      setNewNote(parsed.note);
-      if (parsed.amount) setNewAmount(String(parsed.amount));
-      if (parsed.isExpense) setLogMode('expense');
-      setVoiceFeedback(`Captured: "${transcript}"`);
-      setIsListening(false);
-    };
-
-    recognition.onerror = () => {
-      setVoiceFeedback('Could not capture audio. Please try again or type your note.');
-      setIsListening(false);
-    };
-
-    recognition.onend = () => {
-      setIsListening(false);
-    };
-
-    recognition.start();
+    const amount = Math.round((Math.ceil(purchase) - purchase) * 100) / 100;
+    if (!amount) {
+      setNotice('This purchase is already a whole cedi, so there is nothing to round up.');
+      return;
+    }
+    const goal = data.goals.find((item) => item.kind === 'Savings');
+    if (!goal) {
+      setNotice('Create a savings goal before adding round-up savings.');
+      return;
+    }
+    updateData({
+      goals: data.goals.map((item) => item.id === goal.id ? { ...item, balance: item.balance + amount } : item),
+      roundUpSavings: Number(data.roundUpSavings || 0) + amount,
+    });
+    setRoundUpPurchase('');
+    setNotice(`${money(amount)} round-up added to ${goal.name}. No purchase was recorded.`);
   };
 
-  const handleAddClient = (name) => {
-    const created = {
-      id: `c-${Date.now()}`,
-      name,
-      totalPaid: 0,
-      paymentsCount: 0,
-      lastPaid: 'New',
-    };
-    setClients((prev) => [created, ...prev]);
-    setNewClient(name);
+  const importStatement = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setNotice('This demo accepts statement CSV files up to 2 MB.');
+      return;
+    }
+    setStatementBusy(true);
+    try {
+      const result = parseStatementCsv(await file.text());
+      updateData({ paymentHistory: [...(data.paymentHistory || []), ...result.payments] });
+      const paymentLabel = result.payments.length === 1 ? 'statement payment' : 'statement payments';
+      setNotice(`${result.payments.length} ${paymentLabel} added on this device.${result.skipped ? ` ${result.skipped} invalid rows skipped.` : ''}`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'The statement could not be read.');
+    } finally {
+      setStatementBusy(false);
+    }
   };
 
-  const handleFundGoal = (goalId, amount) => {
-    setGoals((prev) =>
-      prev.map((g) => (g.id === goalId ? { ...g, saved: g.saved + amount } : g))
+  const updateAllowance = (field, value) => updateData({
+    allowance: { ...data.allowance, [field]: field === 'amount' ? Number(value) || 0 : value },
+  });
+
+  const joinChallenge = (challenge) => {
+    if ((data.joinedChallenges || []).includes(challenge)) return;
+    updateData({ joinedChallenges: [...(data.joinedChallenges || []), challenge] });
+    setNotice(`${challenge} challenge added to your student plan on this device.`);
+  };
+
+  const fundGoal = (goal) => {
+    const amount = Number(goalAmount[goal.id]) || 0;
+    if (!amount || amount < 1) return;
+    updateData({ goals: data.goals.map((item) => item.id === goal.id ? { ...item, balance: item.balance + amount } : item) });
+    pushTransaction({ label: `Goal contribution · ${goal.name}`, amount, detail: 'Manual contribution recorded', status: 'Recorded' });
+    setGoalAmount((current) => ({ ...current, [goal.id]: '' }));
+    setNotice(`${money(amount)} added to ${goal.name}.`);
+  };
+
+  const addSubscription = (event) => {
+    event.preventDefault();
+    if (!subscriptionName.trim() || !Number(subscriptionAmount)) return;
+    updateData({ subscriptions: [...data.subscriptions, { id: `sub-${Date.now()}`, name: subscriptionName.trim(), amount: Number(subscriptionAmount), cadence: subscriptionCadence, nextDate: subscriptionDate || 'Set a date', status: 'Active', reminder: true, domain: getCompanyDomain(subscriptionName) }] });
+    setSubscriptionName('');
+    setSubscriptionAmount('');
+    setSubscriptionDate('');
+    setSubscriptionCadence('Monthly');
+    setNewSubscription(false);
+  };
+
+  const addPaymentRecord = (event) => {
+    event.preventDefault();
+    if (!paymentPayee.trim() || !Number(paymentRecordAmount) || !paymentRecordDate) return;
+    const record = {
+      id: `manual-${Date.now()}`,
+      payee: paymentPayee.trim(),
+      amount: Number(paymentRecordAmount),
+      channel: paymentRecordChannel,
+      date: paymentRecordDate,
+    };
+    updateData({ paymentHistory: [...(data.paymentHistory || []), record] });
+    setPaymentPayee('');
+    setPaymentRecordAmount('');
+    setPaymentRecordOpen(false);
+    setNotice('Payment record saved on this device. We’ll check for a repeat pattern.');
+  };
+
+  const addPatternToSubscriptions = (pattern) => {
+    const alreadyAdded = data.subscriptions.some((item) =>
+      item.name.toLocaleLowerCase() === pattern.name.toLocaleLowerCase() &&
+      item.cadence === pattern.cadence
     );
+    if (alreadyAdded) {
+      setNotice('This payment pattern is already in your review list.');
+      return;
+    }
+    updateData({
+      subscriptions: [
+        ...data.subscriptions,
+        {
+          id: `pattern-${Date.now()}`,
+          name: pattern.name,
+          amount: pattern.amount,
+          cadence: pattern.cadence,
+          nextDate: 'Check with recipient',
+          status: 'Needs action',
+          reminder: false,
+          source: pattern.channel,
+          domain: getCompanyDomain(pattern.channel),
+        },
+      ],
+    });
+    setNotice(`${pattern.name} added to review and cancel. Please confirm it’s a subscription.`);
   };
 
-  const handleAddGoal = (name, target) => {
-    setGoals((prev) => [
-      ...prev,
-      { id: `g-${Date.now()}`, name, saved: 0, target, category: 'Custom' },
+  const openIncomeAlert = (alert) => {
+    setPaydayAmount(String(alert.amount));
+    const suggestedTotal = driverCosts.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+    setWorkCosts(String(suggestedTotal));
+    updateData({
+      incomingAlerts: data.incomingAlerts.map((item) =>
+        item.id === alert.id ? { ...item, status: 'Opened' } : item
+      ),
+    });
+    setPaydayOpen(true);
+  };
+
+  const updateDriverCost = (name, value) => {
+    const updated = driverCosts.map((item) => item.id === name ? { ...item, amount: Number(value) || 0 } : item);
+    setDriverCosts(updated);
+    setWorkCosts(String(updated.reduce((sum, item) => sum + (Number(item.amount) || 0), 0)));
+  };
+
+  const analyzeJob = () => {
+    if (!jobInput.trim()) {
+      setNotice('Enter the work you do to get cost suggestions.');
+      return;
+    }
+    const result = getJobCostSuggestions(jobInput);
+    setDetectedProfile(result.profileId);
+    setSuggestedCosts(result.costs);
+  };
+
+  const updateSuggestedCost = (id, changes) => {
+    setSuggestedCosts((current) => current.map((item) => item.id === id ? { ...item, ...changes } : item));
+  };
+
+  const addManualJobCost = (event) => {
+    event.preventDefault();
+    if (!manualCostName.trim() || !Number(manualCostAmount)) return;
+    setSuggestedCosts((current) => [
+      ...current,
+      { id: `manual-${Date.now()}`, name: manualCostName.trim(), amount: Number(manualCostAmount), selected: true },
     ]);
+    setManualCostName('');
+    setManualCostAmount('');
   };
 
-  return (
-    <div className="min-h-screen w-full bg-white text-[#191C1F] flex flex-col font-sans">
-      <Navbar />
+  const openJobSetup = () => {
+    setJobInput(data.jobTitle || profile.occupation);
+    setDetectedProfile(data.profile);
+    setSuggestedCosts((data.workCostItems || []).map((item) => ({ ...item, selected: true })));
+    setJobSetupOpen(true);
+  };
 
-      <main className="flex-1 w-full">
-        {/* Offline / Lite Mode + Weekly Check-In Strip */}
-        <section className="w-full bg-[#F7F8FA] border-b border-neutral-200">
-          <div className="mx-auto max-w-[1360px] px-6 sm:px-10 lg:px-16 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            {/* Weekly Check-In System */}
-            <div className="flex flex-wrap items-center gap-3 text-[13px]">
-              <span className="font-bold text-[#191C1F]">
-                Weekly {checkInChannel} Check-In:
-              </span>
-              <span className="text-[#5A6068]">
-                {checkInStatus === 'answered'
-                  ? 'Allocation updated for this week.'
-                  : '“Did you receive any money this week? Let’s allocate it.”'}
-              </span>
-              {checkInStatus === 'pending' && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => amountInputRef.current?.focus()}
-                    className="bg-[#191C1F] text-white px-3 py-1 text-[12px] font-semibold cursor-pointer hover:bg-[#2E3338]"
-                  >
-                    Yes, Log Now
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCheckInStatus('answered')}
-                    className="bg-white border border-neutral-300 text-[#191C1F] px-3 py-1 text-[12px] font-semibold cursor-pointer hover:bg-neutral-100"
-                  >
-                    Quiet Week
-                  </button>
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() =>
-                  setCheckInChannel((c) => (c === 'WhatsApp' ? 'SMS' : 'WhatsApp'))
-                }
-                className="text-[12px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
-              >
-                Switch to {checkInChannel === 'WhatsApp' ? 'SMS' : 'WhatsApp'}
-              </button>
-            </div>
+  const acceptJobSetup = (event) => {
+    event.preventDefault();
+    if (!jobInput.trim()) {
+      setNotice('Add your job or work type before saving.');
+      return;
+    }
+    const acceptedCosts = suggestedCosts
+      .filter((item) => item.selected && item.name.trim() && Number(item.amount) >= 0)
+      .map((item) => ({ id: item.id, name: item.name.trim(), amount: Number(item.amount) || 0 }));
+    const total = acceptedCosts.reduce((sum, item) => sum + item.amount, 0);
+    const nextProfile = PROFILES.find((item) => item.id === detectedProfile) || PROFILES[1];
+    const profileChanged = data.profile !== nextProfile.id;
 
-            {/* Offline Mode & USSD Lite Controls */}
-            <div className="flex flex-wrap items-center gap-3 text-[12px]">
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !isOfflineMode;
-                  setIsOfflineMode(next);
-                  if (!next) setPendingSyncCount(0);
-                }}
-                className={`inline-flex items-center gap-2 px-3 py-1 font-semibold cursor-pointer ${
-                  isOfflineMode
-                    ? 'bg-amber-100 text-amber-900'
-                    : 'bg-white border border-neutral-200 text-[#191C1F]'
-                }`}
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    isOfflineMode ? 'bg-amber-600' : 'bg-[#059669]'
-                  }`}
-                />
-                <span>
-                  {isOfflineMode
-                    ? `Offline Mode (${pendingSyncCount} queued locally)`
-                    : 'Online · Auto-Synced'}
-                </span>
-              </button>
+    setDriverCosts(acceptedCosts);
+    setWorkCosts(String(total));
+    updateData({
+      profile: nextProfile.id,
+      jobTitle: jobInput.trim(),
+      taxRate: nextProfile.tax,
+      workCostItems: acceptedCosts,
+      workCosts: total,
+      ...(profileChanged ? {
+        categories: PROFILE_ESSENTIALS[nextProfile.id].map((item) => ({ ...item, allocated: 0 })),
+        carryForward: 0,
+        savingsPaused: false,
+        lastSplit: { tax: 0, savings: 0, investing: 0, safeToSpend: 0 },
+      } : {}),
+    });
+    setJobSetupOpen(false);
+    setNotice(`${jobInput.trim()} saved. Review these cost estimates before your next payday.`);
+  };
 
-              <button
-                type="button"
-                onClick={() => setShowLiteModal((v) => !v)}
-                className="bg-white border border-neutral-200 px-3 py-1 font-semibold text-[#191C1F] hover:bg-neutral-100 cursor-pointer"
-              >
-                USSD / WhatsApp Lite
-              </button>
-            </div>
+  const openPaydayForm = () => {
+    setPaydayOpen(true);
+  };
+
+  const recordSpending = (event) => {
+    event.preventDefault();
+    const amount = Number(spendAmount);
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    if (amount > availableToday) {
+      setNotice('That amount is more than the remaining safe-to-spend balance.');
+      return;
+    }
+    updateData({ lastSplit: { ...data.lastSplit, safeToSpend: availableToday - amount } });
+    setSpendAmount('');
+    setSpendOpen(false);
+    setNotice(`${money(amount)} counted against safe-to-spend. No transaction was made.`);
+  };
+
+  const startInvestmentApproval = () => {
+    const amount = Number(investmentAmount);
+    if (!Number.isFinite(amount) || amount < 5) {
+      setNotice('Enter at least GH₵ 5 to continue.');
+      return;
+    }
+    if (amount > investmentRoom) {
+      setNotice(`Only ${money(investmentRoom)} is available in this demo allocation.`);
+      return;
+    }
+    const product = investProduct === 'Ghana stocks' ? selectedStock.name : 'Ghana Treasury Bills';
+    openPayment({
+      id: `investment-${Date.now()}`,
+      name: `${product} via Black Star (simulated)`,
+      amount,
+      fee: 0,
+      kind: 'Investment allocation',
+    });
+  };
+
+  const openPayment = (item) => {
+    setCheckedPayment(false);
+    setPayment({ id: item.id, name: item.name, amount: item.amount, fee: 0, kind: item.kind || 'Planned payment' });
+  };
+
+  const confirmPayment = () => {
+    if (!payment || !checkedPayment) return;
+    const reference = `LF-${Date.now().toString().slice(-8)}`;
+    pushTransaction({ label: payment.name, amount: payment.amount, fee: payment.fee, reference, detail: `${payment.kind} · Simulated payment`, status: 'Processing' });
+    setTimeout(() => {
+      setData((current) => ({ ...current, transactions: current.transactions.map((item) => item.reference === reference ? { ...item, status: 'Successful' } : item) }));
+      setNotice('Simulated payment completed. Your proof is ready to download.');
+    }, 850);
+    setPayment(null);
+  };
+
+  const downloadProof = (transaction) => {
+    const content = [
+      'LIFEFLEX · SIMULATED TRANSACTION PROOF',
+      `Reference: ${transaction.reference || transaction.id}`,
+      `Description: ${transaction.label}`,
+      `Amount: ${money(transaction.amount)}`,
+      `Fee: ${money(transaction.fee || 0)}`,
+      `Status: ${transaction.status}`,
+      `Date: ${transaction.date}`,
+      'Demo only · No real payment was sent.',
+    ].join('\n');
+    const url = URL.createObjectURL(new Blob([content], { type: 'text/plain' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `lifeflex-proof-${transaction.reference || transaction.id}.txt`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const markCheckin = () => {
+    const week = new Date();
+    const stamp = `${week.getFullYear()}-${week.getMonth()}-${Math.ceil(week.getDate() / 7)}`;
+    if (data.lastCheckin !== stamp) updateData({ lastCheckin: stamp, streak: data.streak + 1 });
+    setNotice('Weekly check-in saved. Your plan is up to date.');
+  };
+
+  const requestSupport = (event) => {
+    event.preventDefault();
+    if (!supportMessage.trim()) return;
+    updateData({ supportTickets: [{ id: `LF-${Date.now().toString().slice(-6)}`, message: supportMessage.trim(), status: 'Demo only', reply: 'No human reply channel is connected in this demo.' }, ...data.supportTickets] });
+    setSupportMessage('');
+    setSupportOpen(false);
+    setNotice('Demo ticket created. No support request was sent.');
+  };
+
+  const setConsent = () => {
+    const accepted = !data.consent;
+    updateData({ consent: accepted, consentLog: [...data.consentLog, { action: accepted ? 'Privacy notice acknowledged' : 'Privacy consent withdrawn', date: new Date().toLocaleString() }] });
+  };
+
+  const totalNeeds = data.categories.reduce((sum, item) => sum + item.target, 0);
+  const totalAllocated = data.categories.reduce((sum, item) => sum + item.allocated, 0);
+  const uncoveredNeeds = data.categories.reduce((sum, item) => sum + Math.max(0, item.target - item.allocated), 0);
+  const taxRoom = Math.max(0, netProfit - uncoveredNeeds);
+  const taxReserve = profile.id === 'student' || uncoveredNeeds > netProfit
+    ? 0
+    : Math.min(taxRoom, Math.round(netProfit * (data.taxRate / 100)));
+  const tabs = [
+    { name: 'Home', icon: Home },
+    { name: 'Plan', icon: ReceiptText },
+    { name: 'Goals', icon: Target },
+    { name: 'Invest', icon: TrendingUp },
+    { name: 'Subscriptions', icon: CreditCard },
+  ];
+
+  const switchTab = (name) => {
+    setTab(name);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const renderHome = () => <div className="lf-layout">
+    <section className="lf-welcome">
+      <div>
+        <p className="lf-eyebrow">{data.month} · YOUR MONEY, YOUR PACE</p>
+        <h1>Make every payday<br className="lf-desktop-break" /> work for <span>real life.</span></h1>
+        <p className="lf-subtitle">A flexible plan for income that doesn’t arrive on a fixed schedule.</p>
+      </div>
+      <button className="lf-button lf-button-primary" onClick={openPaydayForm}><Plus size={18} /> I got paid</button>
+    </section>
+
+    <section className="lf-partner-disclosure"><ShieldCheck size={17} /><span><b>No licensed partner is connected.</b> This is a local demo; deposits, payment prompts and investment debits are not sent.</span></section>
+
+    {data.profile === 'student' && <>
+      <section className="lf-card lf-semester">
+        <div className="lf-icon-tile"><Target size={19} /></div>
+        <div><p className="lf-eyebrow">STUDENT VIEW · NO TAX RESERVE</p><h2>Semester overview</h2><p>Keep fees, transport and living costs in view across the semester. Tax is set to 0% for this profile.</p></div>
+        <div className="lf-semester-stat"><strong>{money(data.categories.find((item) => item.name.toLowerCase().includes('school'))?.target || 0)}</strong><span>Fees planned</span></div>
+      </section>
+      <section className="lf-student-extras">
+        <article className="lf-card lf-student-allowance">
+          <div className="lf-section-heading"><div><p className="lf-eyebrow">EXPECTED INCOME</p><h2>Allowance</h2></div><Bell size={18} /></div>
+          <p>Keep an expected date and amount. This is a reminder, not a connected payment alert.</p>
+          <div className="lf-student-fields">
+            <label>Expected amount (GH₵)<input type="number" min="0" value={data.allowance?.amount || ''} onChange={(event) => updateAllowance('amount', event.target.value)} placeholder="e.g. 500" /></label>
+            <label>Expected date<input type="date" value={data.allowance?.date || ''} onChange={(event) => updateAllowance('date', event.target.value)} /></label>
           </div>
+          <span className="lf-student-demo-note">Saved on this device · notification delivery is not connected.</span>
+        </article>
+        <article className="lf-card lf-student-roundup">
+          <div className="lf-section-heading"><div><p className="lf-eyebrow">OPTIONAL SAVING</p><h2>Round up a purchase</h2></div><Target size={18} /></div>
+          <p>Enter a purchase amount to preview the change to the next cedi. The purchase itself is not recorded.</p>
+          <div className="lf-roundup-controls"><label>Purchase amount (GH₵)<input type="number" min="0.01" step="0.01" value={roundUpPurchase} onChange={(event) => setRoundUpPurchase(event.target.value)} placeholder="e.g. 12.40" /></label><button className="lf-button lf-button-secondary" onClick={addRoundUp}>Add round-up</button></div>
+          <span className="lf-student-demo-note">{money(data.roundUpSavings || 0)} round-up savings recorded in this demo.</span>
+        </article>
+        <article className="lf-card lf-student-challenges">
+          <div><p className="lf-eyebrow">STUDENT COMMUNITY · DEMO</p><h2>Small savings challenges</h2><p>Join a sample challenge locally. No group, transfers, or other students are connected.</p></div>
+          {['Save for semester fees', 'Build an emergency buffer'].map((challenge) => {
+            const joined = (data.joinedChallenges || []).includes(challenge);
+            return <button key={challenge} className="lf-challenge-option" onClick={() => joinChallenge(challenge)} disabled={joined}>
+              <span>{challenge}</span><b>{joined ? 'Joined · demo' : 'Join sample'}</b>
+            </button>;
+          })}
+          <details className="lf-student-lesson"><summary>2-minute lesson: set a small target</summary><p>Choose an amount that still leaves room for food, transport, and fees. A savings target is optional; pause it when essentials are short.</p></details>
+        </article>
+      </section>
+    </>}
 
-          {/* Expandable USSD & WhatsApp Lite Info */}
-          {showLiteModal && (
-            <div className="mx-auto max-w-[1360px] px-6 sm:px-10 lg:px-16 pb-4">
-              <div className="bg-white border border-neutral-200 p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-[13px]">
-                <div>
-                  <span className="font-bold text-[#191C1F] block">
-                    Zero-Data USSD Mode: Dial *714*22#
-                  </span>
-                  <span className="text-[#5A6068]">
-                    Log MoMo inflows, check your Safe-to-Spend balance, or lock rent without mobile data.
-                  </span>
-                </div>
-                <div>
-                  <span className="font-bold text-[#191C1F] block">
-                    WhatsApp Bot (+233 50 000 4411)
-                  </span>
-                  <span className="text-[#5A6068]">
-                    Forward any MTN, Telecel, or AT MoMo alert or send a voice note to auto-allocate.
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-        </section>
+    <section className="lf-top-grid">
+      <article className={`lf-card lf-safe-card ${safeIsLow ? 'lf-safe-low' : ''}`}>
+        <div className="lf-card-label"><span>Safe to spend</span><span className={`lf-soft-pill ${safeIsLow ? 'lf-soft-pill-warning' : ''}`}><ShieldCheck size={14} /> {safeIsLow ? 'Running low' : 'Planned'}</span></div>
+        <strong className="lf-hero-number">{money(availableToday)}</strong>
+        <p>Available after priorities and planned buckets</p>
+        <div className="lf-safe-footer"><div><span>About</span><b>{money(safePerDay)} / day</b></div><div className="lf-safe-icon"><Wallet size={19} /></div></div>
+        <div className="lf-safe-countdown">
+          <span>Daily guide until {data.nextPaydayDate ? new Date(`${data.nextPaydayDate}T12:00:00`).toLocaleDateString('en-GH', { weekday: 'long' }) : 'your next payday'}</span>
+          <button type="button" className="lf-text-button" onClick={() => setSpendOpen((open) => !open)}>I spent GHS X</button>
+        </div>
+        <label className="lf-next-payday">Next payday <input type="date" min={daysAgo(0)} value={data.nextPaydayDate || ''} onChange={(event) => updateData({ nextPaydayDate: event.target.value })} /></label>
+        {spendOpen && <form className="lf-spend-form" onSubmit={recordSpending}>
+          <label htmlFor="spend-amount">Amount to count down (GH₵)</label>
+          <input id="spend-amount" type="number" min="0.01" step="0.01" max={availableToday} value={spendAmount} onChange={(event) => setSpendAmount(event.target.value)} required />
+          <button className="lf-button lf-button-small">Update</button>
+        </form>}
+      </article>
+      <article className="lf-card lf-income-card">
+        <div className="lf-card-label"><span>Latest payday</span><span className="lf-soft-pill lf-status-pill"><span /> {data.savingsPaused ? 'Lean month' : 'On track'}</span></div>
+        <strong className="lf-hero-number">{money(Math.max(0, data.paydayAmount - data.workCosts))}</strong>
+        <p>Profit after work costs</p>
+        <div className="lf-income-row"><span>Payout {money(data.paydayAmount)}</span><ArrowRight size={14} /><span>Work costs {money(data.workCosts)}</span></div>
+        <button className="lf-text-button" onClick={openPaydayForm}>Update payday <ArrowRight size={14} /></button>
+      </article>
+    </section>
 
-        {/* Section 1: Editorial Header & 4 Tonal KPI Cards */}
-        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 pt-10 sm:pt-14 pb-10">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-8 pb-8">
-            <div className="max-w-[740px]">
-              <h1 className="font-display text-[36px] sm:text-[50px] lg:text-[58px] font-bold leading-[1.04] tracking-[-0.03em] text-[#191C1F]">
-                {demoProfile?.name
-                  ? `Welcome, ${demoProfile.name.trim().split(/\s+/)[0] || 'there'}`
-                  : 'Your money at a glance'}
-              </h1>
-              <p className="mt-4 font-sans text-[16px] sm:text-[18px] leading-[1.55] text-[#5A6068] max-w-[620px]">
-                Log income or spending, review how your money is split, and check which bills are due next. “Safe to Spend” is what remains after planned bills, savings, and tax.
-              </p>
-              <p className="mt-3 text-[12px] leading-relaxed text-[#7A8189]">
-                Demo dashboard: balances and activity below are sample figures; no real account or provider sign-in is connected.
-              </p>
-              {demoProfile && (
-                <div className="mt-4 rounded-xl border border-[#DCE7F4] bg-[#F0F4FA] px-4 py-3 text-[13px] text-[#0F2942]">
-                  <span className="font-semibold">Your setup:</span>{' '}
-                  {demoProfile.occupation} · Average income GH₵{' '}
-                  {demoProfile.averageIncome.toLocaleString()} per month ·{' '}
-                  {demoBills.length} monthly {demoBills.length === 1 ? 'bill' : 'bills'} added
-                  {' '}({`GH₵ ${demoBillsTotal.toLocaleString()}`}) · Business costs GH₵{' '}
-                  {demoProfile.businessExpenses.toLocaleString()} · Tax reserve{' '}
-                  {demoProfile.taxReserveRate}%
-                </div>
-              )}
-              {demoAuthMethod && demoAuthMethod !== 'email' && (
-                <p className="mt-2 text-[12px] text-[#7A8189]">
-                  {demoAuthMethod} sign-in is a visual mock and has not authenticated you.
-                </p>
-              )}
-            </div>
+    <section className="lf-home-alerts">
+      <article className="lf-card lf-income-alert-card">
+        <div className="lf-income-alert-copy">
+          <div className="lf-icon-tile"><CompanyLogo name="MTN MoMo" domain="mtn.com" /></div>
+          <div><p className="lf-eyebrow">PAYDAY ALERT · SIMULATED</p><h2>Money received?</h2><p>Demo alert from MTN MoMo. No account is connected.</p></div>
+        </div>
+        <button className="lf-button lf-button-primary" onClick={() => openIncomeAlert({ id: 'income-demo-1', amount: 1500 })}>I got paid <ArrowRight size={16} /></button>
+      </article>
+      <article className="lf-card lf-connect-card">
+        <div><p className="lf-eyebrow">ACCOUNT CONNECTIONS</p><h2>Bank · MoMo · telecom</h2><p>Live connections are not enabled in this demo.</p></div>
+        <button className="lf-button lf-button-secondary" onClick={() => setConnectionOpen(true)}>View options</button>
+      </article>
+    </section>
 
-            <div className="flex items-center gap-3 shrink-0">
-              <div
-                className={`inline-flex items-center gap-2.5 rounded-full px-4 py-2 text-[13px] font-semibold ${
-                  isGoodMonth
-                    ? 'bg-[#F0F4FA] text-[#0F2942]'
-                    : 'bg-amber-50 text-amber-900'
-                }`}
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    isGoodMonth ? 'bg-[#1D4ED8]' : 'bg-amber-500'
-                  }`}
-                />
-                <span>{isGoodMonth ? 'Above 6-Mo Average (Good Month)' : 'Lean Cycle Mode'}</span>
-              </div>
-            </div>
-          </div>
+    <section className="lf-company-strip" aria-label="Companies shown in the demo">
+      <span>Provider examples · simulated only</span>
+      <div><CompanyLogo name="MTN MoMo" domain="mtn.com" /><b>MTN MoMo</b></div>
+      <div><CompanyLogo name="Telecel Cash" domain="telecel.com.gh" /><b>Telecel Cash</b></div>
+      <div><CompanyLogo name="GCB Bank" domain="gcbbank.com" /><b>GCB Bank</b></div>
+      <div><CompanyLogo name="Black Star" domain="" /><b>Black Star · simulated</b></div>
+    </section>
 
-          {/* 4 Minimal Tonal KPI Cards (Sharp Rectangles) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-            {/* E. Safe to Spend — Big Green Number */}
-            <div className="rounded-none bg-[#ECFDF5] border-t-4 border-[#059669] p-6 sm:p-7 flex flex-col justify-between min-h-[168px]">
-              <div className="flex items-center justify-between">
-                <span className="text-[13px] font-semibold text-[#065F46]">
-                  Safe to Spend
-                </span>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#059669]">
-                  Guilt-Free
-                </span>
-              </div>
-              <div>
-                <div className="font-display text-[34px] font-bold tracking-[-0.02em] text-[#059669] tabular-nums">
-                  GH₵ {safeToSpend.toLocaleString()}
-                </div>
-                <span className="text-[12px] text-[#065F46]/80 mt-1 block">
-                  After fixed bills, Dry Season &amp; tax
-                </span>
-              </div>
-            </div>
+    <section className="lf-card lf-plan-preview">
+      <div className="lf-section-heading">
+        <div><p className="lf-eyebrow">PRIORITY PLAN</p><h2>Your essentials, in order</h2></div>
+        <button className="lf-text-button" onClick={() => switchTab('Plan')}>Edit plan <ArrowRight size={15} /></button>
+      </div>
+      <div className="lf-allocation-list">
+        {[...data.categories].sort((a, b) => a.priority - b.priority).map((item) => <div className="lf-allocation" key={item.id}>
+          <div className="lf-allocation-title"><span className="lf-priority-number">{item.priority}</span><div><b>{item.name}</b><small>{item.type} · {getCoverageStatus(item)}</small></div></div>
+          <div className="lf-allocation-amount"><strong>{money(item.allocated)}</strong><span>of {money(item.target)}</span></div>
+          <Meter value={item.allocated} max={item.target} tone={item.allocated >= item.target ? 'green' : 'blue'} />
+        </div>)}
+      </div>
+      {data.carryForward > 0 && <div className="lf-carry-note"><ArrowDownLeft size={17} /><div><b>{money(data.carryForward)} carries forward</b><span>Uncovered essentials stay visible for your next payday.</span></div><button onClick={() => switchTab('Plan')}>Review</button></div>}
+      {data.savingsPaused && <div className="lf-pause-note"><LockKeyhole size={16} /><span>Savings and investing are paused this lean month to protect essentials.</span></div>}
+    </section>
 
-            {/* 6-Month Avg */}
-            <div className="rounded-none bg-[#F7F8FA] p-6 sm:p-7 flex flex-col justify-between min-h-[168px]">
-              <span className="text-[13px] font-medium text-[#5A6068]">
-                6-month average inflow
-              </span>
-              <div>
-                <div className="font-display text-[32px] font-bold tracking-[-0.02em] text-[#191C1F] tabular-nums">
-                  GH₵ {averageMonth.toLocaleString()}
-                </div>
-                <span className="text-[12px] text-[#7A8189] mt-1 block">
-                  Lowest lean month: GH₵ {lowestMonth.toLocaleString()}
-                </span>
-              </div>
-            </div>
+    <section className="lf-card lf-split-summary">
+      <div><span>Tax reserve</span><b>{money(data.lastSplit?.tax)}</b></div>
+      <div><span>Savings</span><b>{money(data.lastSplit?.savings)}</b></div>
+      <div><span>Investing</span><b>{money(data.lastSplit?.investing)}</b></div>
+      <div><span>Safe to spend</span><b>{money(availableToday)}</b></div>
+    </section>
 
-            {/* A. Feast or Famine "Dry Season" Buffer */}
-            <div className="rounded-none bg-[#F0F4FA] p-6 sm:p-7 flex flex-col justify-between min-h-[168px]">
-              <div className="flex items-center justify-between">
-                <span className="text-[13px] font-medium text-[#0F2942]">
-                  Dry Season Buffer
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowDrySeasonEditor((v) => !v)}
-                  className="text-[11px] font-bold text-[#1D4ED8] hover:underline cursor-pointer"
-                >
-                  {showDrySeasonEditor ? 'Done' : 'Edit Rule'}
-                </button>
-              </div>
-              <div>
-                <div className="font-display text-[32px] font-bold tracking-[-0.02em] text-[#0F2942] tabular-nums mb-1.5">
-                  GH₵ {drySeasonFund.toLocaleString()}
-                </div>
-                <span className="text-[11.5px] text-[#3B5570] block mb-2">
-                  Rule: &gt; GH₵ {drySeasonThreshold.toLocaleString()} → sweep {drySeasonPercent}%
-                </span>
-                <ProgressBar value={drySeasonFund} max={6000} color="bg-[#1D4ED8]" />
-              </div>
-            </div>
+    <section className="lf-home-lower">
+      <article className="lf-card lf-checkin-card">
+        <div className="lf-inline-heading"><div className="lf-icon-tile lf-icon-warm"><Flame size={18} /></div><div><p className="lf-eyebrow">YOUR WEEKLY CHECK-IN</p><h2>{data.streak} week streak</h2></div></div>
+        <p>A small check-in helps your plan follow the way your income moves.</p>
+        <button className="lf-button lf-button-secondary lf-full-button" onClick={markCheckin}><Check size={17} /> Check in for this week</button>
+      </article>
+      <article className="lf-card lf-commitment-card">
+        <div className="lf-section-heading"><div><p className="lf-eyebrow">UP NEXT</p><h2>Subscriptions & reminders</h2></div><Bell size={18} /></div>
+        {data.subscriptions.slice(0, 2).map((item) => <div className="lf-mini-row" key={item.id}><div><b>{item.name}</b><span>{item.reminder ? `Reminder · ${item.nextDate}` : `Next · ${item.nextDate}`}</span></div><strong>{money(item.amount)}</strong></div>)}
+        <button className="lf-text-button" onClick={() => switchTab('Subscriptions')}>Manage subscriptions <ArrowRight size={15} /></button>
+      </article>
+    </section>
 
-            {/* D. Tax & Business Expense Bucket */}
-            <div className="rounded-none bg-[#F7F8FA] p-6 sm:p-7 flex flex-col justify-between min-h-[168px]">
-              <span className="text-[13px] font-medium text-[#5A6068]">
-                Tax &amp; Business Bucket
-              </span>
-              <div>
-                <div className="font-display text-[32px] font-bold tracking-[-0.02em] text-[#191C1F] tabular-nums">
-                  GH₵ {taxReserveTotal.toLocaleString()}
-                </div>
-                <span className="text-[12px] text-[#7A8189] mt-1 block">
-                  {taxRate}% tax reserve · GH₵ {businessExpensesTotal.toLocaleString()} biz costs
-                </span>
-              </div>
-            </div>
-          </div>
+    <section className="lf-card lf-history">
+      <div className="lf-section-heading"><div><p className="lf-eyebrow">RECENT ACTIVITY</p><h2>Your activity, at a glance</h2></div><button className="lf-text-button" onClick={() => setPrivacyOpen(true)}>Privacy <ArrowRight size={15} /></button></div>
+      {currentTransactions.length ? currentTransactions.map((transaction) => <div className="lf-activity-row" key={transaction.id}><div className="lf-activity-icon"><ArrowDownLeft size={16} /></div><div><b>{transaction.label}</b><span>{transaction.date} · {transaction.status}</span></div><strong>{money(transaction.amount)}</strong>{transaction.reference && <IconButton label="Download payment proof" onClick={() => downloadProof(transaction)}><Download size={16} /></IconButton>}</div>) : <div className="lf-empty">Your payday and approved actions will appear here.</div>}
+    </section>
+  </div>;
 
-          <div className="mt-5 rounded-2xl border border-[#DCE7F4] bg-[#F0F4FA] p-5 sm:p-6">
-            <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <h2 className="font-display text-[20px] font-bold text-[#0F2942]">
-                  Upcoming bill reminders
-                </h2>
-                <p className="mt-1 text-[12px] leading-relaxed text-[#3B5570]">
-                  Track monthly due dates here. This demo shows in-app reminders only; it does not send SMS or push alerts.
-                </p>
-              </div>
-              <span className="text-[11px] font-semibold text-[#1D4ED8]">
-                {reminderBills.length} {reminderBills.length === 1 ? 'bill' : 'bills'}
-              </span>
-            </div>
+  const renderPlan = () => <div className="lf-layout lf-page-layout">
+    <section className="lf-page-heading"><p className="lf-eyebrow">FLEXIBLE BY DESIGN</p><h1>Your plan, in <span>your order.</span></h1><p>Choose what gets covered first. When a month is tight, we’ll keep the gap visible—not hide it.</p></section>
+    <section className="lf-partner-disclosure"><ShieldCheck size={17} /><span><b>Partner and licence verification required · not connected.</b> This demo only records your plan; no licensed partner holds or moves funds.</span></section>
+    <section className="lf-card lf-plan-summary">
+      <div className="lf-summary-pair"><span>Monthly priorities</span><b>{money(totalNeeds)}</b></div><div className="lf-summary-pair"><span>Covered so far</span><b>{money(totalAllocated)}</b></div><div className="lf-summary-pair"><span>Carry-forward gap</span><b className={data.carryForward ? 'lf-warning-text' : ''}>{money(data.carryForward)}</b></div>
+      <button className="lf-button lf-button-primary" onClick={openPaydayForm}><Plus size={17} /> I got paid</button>
+    </section>
+    <section className="lf-card">
+      <div className="lf-section-heading"><div><p className="lf-eyebrow">ALLOCATION ORDER</p><h2>Protect the important things first</h2></div><span className="lf-plan-tag">Priority-based</span></div>
+      <p className="lf-card-description">Move items up or down to decide how each payout is allocated. Only confirmed payments leave your account.</p>
+      <div className="lf-plan-items">{[...data.categories].sort((a, b) => a.priority - b.priority).map((item, index) => <div className="lf-plan-item" key={item.id}>
+        <div className="lf-plan-item-main"><div className="lf-priority-controls"><button aria-label={`Move ${item.name} up`} disabled={index === 0} onClick={() => moveCategory(item.id, -1)}><ArrowUp size={15} /></button><strong>{item.priority}</strong><button aria-label={`Move ${item.name} down`} disabled={index === data.categories.length - 1} onClick={() => moveCategory(item.id, 1)}><ArrowDown size={15} /></button></div><div className="lf-plan-item-info"><b>{item.name}</b><span>{item.type}{item.interestRate ? ` · ${item.interestRate}% interest` : ''} · {getCoverageStatus(item)} · Due {item.dueDate || item.due}</span><label className="lf-due-date-edit">Update due date<input type="date" value={item.dueDate || ''} onChange={(event) => updateCategory(item.id, { dueDate: event.target.value, due: event.target.value || 'Set a date' })} /></label></div></div>
+        <div className="lf-plan-item-edit"><label className="lf-sr-only" htmlFor={`target-${item.id}`}>Monthly target for {item.name}</label><span>GH₵</span><input id={`target-${item.id}`} type="number" min="0" value={item.target} onChange={(event) => updateCategory(item.id, { target: Math.max(0, Number(event.target.value) || 0) })} /></div>
+        <div className="lf-plan-item-progress"><Meter value={item.allocated} max={item.target} tone={item.allocated >= item.target ? 'green' : 'blue'} /><small>{money(item.allocated)} covered · {money(Math.max(0, item.target - item.allocated))} left</small></div>
+        <button className="lf-button lf-button-small" onClick={() => openPayment({ ...item, amount: item.target, kind: 'Essential payment' })} disabled={item.target === 0}><CheckCircle2 size={15} /> Pay</button>
+      </div>)}</div>
+      <button className="lf-button lf-button-secondary" onClick={() => setAddPlanItem(true)}><Plus size={17} /> Add an essential or debt</button>
+      {addPlanItem && <form className="lf-inline-form" onSubmit={addCategory}><label>What needs planning?<input autoFocus value={planName} onChange={(event) => setPlanName(event.target.value)} placeholder="e.g. Loan repayment" required /></label><label>Type<select value={planType} onChange={(event) => setPlanType(event.target.value)}><option>Essential</option><option>High-interest debt</option><option>Other debt</option></select></label>{planType === 'High-interest debt' && <label>Interest rate (%)<input type="number" min="0" step="0.1" value={planInterestRate} onChange={(event) => setPlanInterestRate(event.target.value)} placeholder="e.g. 18" /></label>}<label>Amount needed (GH₵)<input type="number" min="1" value={planAmount} onChange={(event) => setPlanAmount(event.target.value)} placeholder="0" required /></label><label>Due date<input type="date" value={planDueDate} onChange={(event) => setPlanDueDate(event.target.value)} /></label><button className="lf-button lf-button-primary">Add to plan</button><button type="button" className="lf-text-button" onClick={() => setAddPlanItem(false)}>Cancel</button></form>}
+    </section>
+    <section className="lf-card lf-tax-card"><div className="lf-icon-tile"><FileText size={18} /></div><div className="lf-tax-content"><p className="lf-eyebrow">INCOME BUFFER</p><h2>Tax reserve</h2><p>Set aside a portion of your payout as a reminder—not tax advice. Adjust to fit your situation.</p>{profile.id === 'student' ? <div className="lf-student-tax"><Check size={16} /> Student profile · no tax reserve</div> : <label className="lf-tax-slider">Reserve rate <strong>{data.taxRate}%</strong><input type="range" min="0" max="25" step="1" value={data.taxRate} onChange={(event) => updateData({ taxRate: Number(event.target.value) })} /><span>{money(taxReserve)} from this payout</span></label>}</div></section>
+    <section className="lf-card lf-split-rules">
+      <div><p className="lf-eyebrow">SPLIT RULES</p><h2>Choose your starting percentages</h2><p>Applied after essentials and tax. If needs are still uncovered, both are paused for this payday.</p></div>
+      <label>Savings <strong>{data.savingsRate}%</strong><input type="range" min="0" max="50" step="1" value={data.savingsRate} onChange={(event) => updateData({ savingsRate: Number(event.target.value) })} /><span>{money(Math.round(netProfit * (data.savingsRate / 100)))} planned</span></label>
+      <label>Investing <strong>{data.investingRate}%</strong><input type="range" min="0" max="50" step="1" value={data.investingRate} onChange={(event) => updateData({ investingRate: Number(event.target.value) })} /><span>{money(Math.round(netProfit * (data.investingRate / 100)))} planned</span></label>
+    </section>
+    <section className="lf-demo-prompt"><div><p className="lf-eyebrow">TRY A SCENARIO</p><b>See how your priorities handle a smaller month</b><span>Loads the GH₵ 500 payout: Food 400 / 400, Transport 100 / 200, Rent 0 / 800.</span></div><button className="lf-button lf-button-secondary" onClick={loadLeanMonth}>Preview lean month <ArrowRight size={15} /></button></section>
+  </div>;
 
-            {reminderBills.length > 0 ? (
-              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                {reminderBills.map((bill) => (
-                  <div key={bill.id} className="rounded-xl bg-white p-4">
-                    <p className="truncate text-[13px] font-semibold text-[#191C1F]">
-                      {bill.name}
-                    </p>
-                    <p className="mt-1 font-display text-[20px] font-bold tabular-nums text-[#0F2942]">
-                      GH₵ {bill.amount.toLocaleString()}
-                    </p>
-                    <p className="mt-2 text-[12px] font-semibold text-[#1D4ED8]">
-                      {bill.dueLabel}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="mt-4 rounded-xl bg-white px-4 py-3 text-[13px] text-[#5A6068]">
-                Add monthly bills and due days during setup to see payment reminders here.
-              </p>
-            )}
-          </div>
+  const renderGoals = () => <div className="lf-layout lf-page-layout">
+    <section className="lf-page-heading lf-heading-inline"><div><p className="lf-eyebrow">LITTLE BY LITTLE</p><h1>Make room for <span>your goals.</span></h1><p>Set aside what you can, when you can. Your goal balances are private to this device.</p></div><div className="lf-heading-actions"><IconButton label={showBalances ? 'Hide goal balances' : 'Show goal balances'} onClick={() => setShowBalances(!showBalances)}>{showBalances ? <Eye size={18} /> : <EyeOff size={18} />}</IconButton><button className="lf-button lf-button-primary" onClick={() => setNewGoal(true)}><Plus size={17} /> New goal</button></div></section>
+    <section className="lf-private-banner"><LockKeyhole size={17} /><span><b>Private by default.</b> Balances are stored on this device and aren’t connected to a bank.</span><button onClick={() => setPrivacyOpen(true)}>How privacy works</button></section>
+    <section className="lf-goal-grid">{data.goals.map((goal) => <article className="lf-card lf-goal-card" key={goal.id}>
+      <div className="lf-goal-top"><div className="lf-icon-tile"><Target size={19} /></div>{goal.locked && <span className="lf-locked-tag"><LockKeyhole size={13} /> Locked</span>}</div>
+      <p className="lf-eyebrow">{goal.kind.toUpperCase()} GOAL</p><h2>{goal.name}</h2><div className="lf-goal-balances"><strong>{showBalances ? money(goal.balance) : '••••••'}</strong><span>of {showBalances ? money(goal.target) : '••••••'}</span></div>
+      <Meter value={goal.balance} max={goal.target} tone="green" />
+      <p className="lf-goal-progress">{Math.min(100, Math.round((goal.balance / Math.max(1, goal.target)) * 100))}% towards your goal</p>
+      <div className="lf-goal-contribute"><label className="lf-sr-only" htmlFor={`contribution-${goal.id}`}>Amount to add to {goal.name}</label><div><span>GH₵</span><input id={`contribution-${goal.id}`} inputMode="decimal" type="number" min="1" placeholder="Amount" value={goalAmount[goal.id] || ''} onChange={(event) => setGoalAmount((current) => ({ ...current, [goal.id]: event.target.value }))} /></div><button className="lf-button lf-button-secondary" onClick={() => fundGoal(goal)}>Add</button></div>
+      {goal.locked && <button className="lf-emergency-link" onClick={() => { if (window.confirm('Emergency release unlocks this goal. Continue?')) updateData({ goals: data.goals.map((item) => item.id === goal.id ? { ...item, locked: false } : item) }); }}>Emergency release</button>}
+    </article>)}
+      <button className="lf-add-goal-card" onClick={() => setNewGoal(true)}><span><Plus size={21} /></span><b>Start a new goal</b><small>Give something you care about a place in your plan.</small></button>
+    </section>
+    <section className="lf-invest-card">
+      <div className="lf-invest-icon"><TrendingUp size={20} /></div><div className="lf-invest-copy"><p className="lf-eyebrow">INVESTMENT OPTIONS</p><h2>Explore investing</h2><p>Compare Ghana Treasury Bills and local stocks in a simulated Black Star partner experience.</p><span className="lf-simulated-label"><ShieldCheck size={14} /> Simulated · No money is invested</span></div><button className="lf-button lf-button-secondary" onClick={() => switchTab('Invest')}>Open investment page <ArrowRight size={15} /></button>
+    </section>
+    {data.savingsPaused && <div className="lf-pause-note lf-pause-large"><LockKeyhole size={16} /><span>Investing is paused while this month’s essentials have a carry-forward gap. Your plan comes first.</span></div>}
+  </div>;
 
-          {/* Inline Dry Season Rule Editor */}
-          {showDrySeasonEditor && (
-            <div className="mt-4 bg-[#F0F4FA] p-5 grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-              <div>
-                <label className="text-[12px] font-semibold text-[#0F2942] block mb-1">
-                  When inflow exceeds (GH₵)
-                </label>
-                <input
-                  type="number"
-                  value={drySeasonThreshold}
-                  onChange={(e) => setDrySeasonThreshold(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full rounded-none bg-white px-3 py-2 text-[14px] font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="text-[12px] font-semibold text-[#0F2942] block mb-1">
-                  Sweep % into Dry Season Fund
-                </label>
-                <input
-                  type="number"
-                  min="5"
-                  max="40"
-                  value={drySeasonPercent}
-                  onChange={(e) => setDrySeasonPercent(Math.min(40, Math.max(0, Number(e.target.value) || 0)))}
-                  className="w-full rounded-none bg-white px-3 py-2 text-[14px] font-bold tabular-nums"
-                />
-              </div>
-              <div className="text-[13px] text-[#0F2942]">
-                On your current GH₵ {parsedAmount.toLocaleString()} inflow,{' '}
-                <strong>GH₵ {drySeasonSweep.toLocaleString()}</strong> auto-sweeps to your Dry Season buffer.
-              </div>
-            </div>
-          )}
-        </section>
+  const renderInvest = () => <div className="lf-layout lf-page-layout">
+    <section className="lf-page-heading">
+      <p className="lf-eyebrow">INVESTING · DEMO ONLY</p>
+      <h1>Small steps toward <span>tomorrow.</span></h1>
+      <p>Explore Ghana Treasury Bills and local stocks. This preview does not open an account or place a real order.</p>
+    </section>
+    <section className="lf-partner-disclosure">
+      <ShieldCheck size={17} />
+      <span><b>Black Star partner experience · simulated.</b> No live partner or licence is connected in this demo. Every future investment debit requires your approval.</span>
+    </section>
+    <section className="lf-investment-options">
+      <button className={`lf-investment-option ${investProduct === 'Treasury bills' ? 'selected' : ''}`} onClick={() => setInvestProduct('Treasury bills')}>
+        <span className="lf-investment-option-icon"><Landmark size={20} /></span>
+        <span><b>Ghana Treasury Bills</b><small>Explore short-term government securities. Terms and returns are not quoted here.</small></span>
+        <span className="lf-choice-check">{investProduct === 'Treasury bills' && <Check size={14} />}</span>
+      </button>
+      <button className={`lf-investment-option ${investProduct === 'Ghana stocks' ? 'selected' : ''}`} onClick={() => setInvestProduct('Ghana stocks')}>
+        <span className="lf-investment-option-icon"><TrendingUp size={20} /></span>
+        <span><b>Ghana stocks</b><small>Browse example companies listed in Ghana. Learn first; there are no live quotes.</small></span>
+        <span className="lf-choice-check">{investProduct === 'Ghana stocks' && <Check size={14} />}</span>
+      </button>
+    </section>
+    {investProduct === 'Ghana stocks' && <section className="lf-stock-grid" aria-label="Example Ghana stocks">
+      {STOCKS.map((stock) => <button key={stock.ticker} className={`lf-stock-card ${selectedStock.ticker === stock.ticker ? 'selected' : ''}`} onClick={() => setSelectedStock(stock)}>
+        <CompanyLogo name={stock.name} domain={stock.domain} />
+        <span><b>{stock.name}</b><small>{stock.ticker} · example only</small></span>
+        {selectedStock.ticker === stock.ticker && <CheckCircle2 size={17} />}
+      </button>)}
+      {!import.meta.env.VITE_LOGO_DEV_PUBLISHABLE_KEY && <p className="lf-logo-note">Company marks use public favicons. Add a Logo.dev publishable key for higher-quality logos; never use a secret key here.</p>}
+    </section>}
+    <section className="lf-card lf-investment-approval">
+      <div className="lf-section-heading"><div><p className="lf-eyebrow">YOUR CHOICE, YOUR APPROVAL</p><h2>Set a small demo amount</h2></div><span className="lf-simulated-label"><ShieldCheck size={14} /> Simulated</span></div>
+      <p className="lf-card-description">Start from GH₵ 5. LifeFlex fee: GH₵ 0. No money moves in this demo.</p>
+      <label className="lf-investment-amount">Amount to review (GH₵)<input type="number" min="5" step="1" value={investmentAmount} onChange={(event) => setInvestmentAmount(event.target.value)} /></label>
+      {data.savingsPaused && <p className="lf-investment-paused"><LockKeyhole size={15} /> Investing is paused until this month’s essentials are covered.</p>}
+      <button className="lf-button lf-button-primary" disabled={data.savingsPaused || Number(investmentAmount) < 5} onClick={startInvestmentApproval}>Review and approve <ArrowRight size={16} /></button>
+    </section>
+    <section className="lf-card lf-investment-partner">
+      <div className="lf-investment-partner-logo">BS</div><div><p className="lf-eyebrow">POTENTIAL PARTNER</p><h2>Black Star</h2><p>This is a product mockup only. A real investment account, provider licence checks and payment integration are still required.</p></div><span className="lf-coming-tag">Coming soon</span>
+    </section>
+  </div>;
 
-        {/* Section 2: Asymmetric Split — Volatility Chart + Smart Logger (MoMo SMS, Voice, Notes, Client, Biz Expense) */}
-        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 py-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
-            {/* Left 7 Cols: 6-Month Income History Chart */}
-            <div className="lg:col-span-7 rounded-none bg-[#F7F8FA] p-7 sm:p-9 flex flex-col justify-between">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-                <div>
-                  <h2 className="font-display text-[24px] sm:text-[28px] font-bold tracking-[-0.02em] text-[#191C1F]">
-                    6-Month Cash-Flow Rhythm
-                  </h2>
-                  <p className="text-[14px] text-[#5A6068] mt-1">
-                    Visualizing irregular inflows against your rolling baseline
-                  </p>
-                </div>
-                <span className="inline-flex items-center self-start sm:self-auto rounded-full bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[#191C1F]">
-                  Avg: GH₵ {averageMonth.toLocaleString()}
-                </span>
-              </div>
+  const renderSubscriptions = () => <div className="lf-layout lf-page-layout">
+    <section className="lf-page-heading lf-heading-inline"><div><p className="lf-eyebrow">REVIEW AND CANCEL</p><h1>See what repeats. <span>Choose what stays.</span></h1><p>We look for the same recipient and similar amount at a daily, weekly or monthly cadence after at least three recorded payments.</p></div><button className="lf-button lf-button-primary" onClick={() => setNewSubscription(true)}><Plus size={17} /> Add subscription</button></section>
+    <section className="lf-card lf-subscription-total"><div className="lf-icon-tile"><CreditCard size={19} /></div><div><p className="lf-eyebrow">ESTIMATED MONTHLY TOTAL</p><strong>{money(totalSubscriptions)}</strong></div><p>Daily and weekly amounts are estimated monthly. Cancelled items are excluded.</p></section>
+    <section className="lf-card lf-pattern-card">
+      <div className="lf-section-heading"><div><p className="lf-eyebrow">REPEAT PATTERNS</p><h2>Possible recurring payments</h2></div><span className="lf-plan-tag">{recurringPatterns.length} pattern{recurringPatterns.length === 1 ? '' : 's'} found</span></div>
+      <p className="lf-card-description">Demo records only. Nothing is imported from SMS. Confirm each pattern before adding it to your review list.</p>
+      {recurringPatterns.length ? recurringPatterns.map((pattern) => {
+        const alreadyAdded = data.subscriptions.some((item) =>
+          item.name.toLocaleLowerCase() === pattern.name.toLocaleLowerCase() &&
+          item.cadence === pattern.cadence
+        );
+        return <article className="lf-pattern-row" key={pattern.id}>
+          <div className="lf-subscription-logo"><CompanyLogo name={pattern.channel} domain={getCompanyDomain(pattern.channel)} /></div>
+          <div className="lf-subscription-info"><b>{pattern.name}</b><span>{pattern.channel} · {pattern.occurrences} payments · {pattern.cadence.toLowerCase()} pattern</span></div>
+          <strong>{money(pattern.amount)}<small> / {pattern.cadence.toLowerCase()}</small></strong>
+          <button className="lf-button lf-button-small" disabled={alreadyAdded} onClick={() => addPatternToSubscriptions(pattern)}>{alreadyAdded ? 'In review list' : 'Review this'}</button>
+        </article>;
+      }) : <p className="lf-empty">No repeat pattern yet. Add three payments to the same person to check.</p>}
+      <div className="lf-statement-actions">
+        <button className="lf-button lf-button-secondary lf-record-button" onClick={() => setPaymentRecordOpen(true)}><Plus size={16} /> Add a payment record</button>
+        <label className={`lf-button lf-button-secondary lf-statement-upload ${statementBusy ? 'is-busy' : ''}`}>
+          {statementBusy ? 'Reading statement…' : 'Upload MoMo CSV'}
+          <input type="file" accept=".csv,text/csv" disabled={statementBusy} onChange={importStatement} />
+        </label>
+        <span>CSV only · up to 2 MB · read and saved on this device. Needs Recipient/Description, Amount, and Date columns.</span>
+      </div>
+    </section>
+    <section className="lf-card lf-connect-card lf-connect-wide">
+      <div><p className="lf-eyebrow">OPTIONAL CONNECTIONS</p><h2>Bank · MoMo · telecom</h2><p>Live feeds are not connected in this demo. The sample records above are local and editable.</p></div>
+      <button className="lf-button lf-button-secondary" onClick={() => setConnectionOpen(true)}>Connection options</button>
+    </section>
+    <section className="lf-card lf-subscription-list"><div className="lf-section-heading"><div><p className="lf-eyebrow">YOUR LIST</p><h2>Recurring commitments</h2></div><span className="lf-plan-tag">{data.subscriptions.filter((item) => item.status === 'Active').length} active</span></div>
+      {data.subscriptions.length ? data.subscriptions.map((item) => <article className="lf-subscription-row" key={item.id}>
+        <div className="lf-subscription-logo">{item.domain ? <CompanyLogo name={item.name} domain={item.domain} /> : <CreditCard size={18} />}</div>
+        <div className="lf-subscription-info"><b>{item.name}</b><span>{item.cadence} · Next {item.nextDate}{item.source ? ` · ${item.source}` : ''}</span><em className={`lf-sub-status lf-sub-${item.status.toLowerCase().replaceAll(' ', '-')}`}>{item.status}</em></div>
+        <strong>{money(item.amount)}<small> / {item.cadence.toLowerCase()}</small></strong>
+        <label className="lf-reminder-switch"><input type="checkbox" checked={item.reminder} onChange={(event) => updateData({ subscriptions: data.subscriptions.map((sub) => sub.id === item.id ? { ...sub, reminder: event.target.checked } : sub) })} /><span></span><i>Reminder</i></label>
+        <div className="lf-sub-actions">
+          {item.status === 'Active' && <button className="lf-button lf-button-small" onClick={() => updateData({ subscriptions: data.subscriptions.map((sub) => sub.id === item.id ? { ...sub, status: 'Cancellation guide' } : sub) })}>Guide me to cancel</button>}
+          {item.status === 'Needs action' && <button className="lf-button lf-button-small" onClick={() => updateData({ subscriptions: data.subscriptions.map((sub) => sub.id === item.id ? { ...sub, status: 'Active' } : sub) })}>I checked this</button>}
+          {item.status === 'Cancellation guide' && <button className="lf-button lf-button-small" onClick={() => updateData({ subscriptions: data.subscriptions.map((sub) => sub.id === item.id ? { ...sub, status: 'Cancellation requested' } : sub) })}>I requested cancellation</button>}
+          {item.status === 'Cancellation requested' && <button className="lf-button lf-button-small" onClick={() => updateData({ subscriptions: data.subscriptions.map((sub) => sub.id === item.id ? { ...sub, status: 'Cancelled' } : sub) })}>Mark cancelled</button>}
+          {item.status === 'Cancelled' && <button className="lf-text-button" onClick={() => updateData({ subscriptions: data.subscriptions.map((sub) => sub.id === item.id ? { ...sub, status: 'Active' } : sub) })}>Undo</button>}
+        </div>
+        {item.status === 'Cancellation guide' && <div className="lf-cancel-guide"><CircleHelp size={15} /><span>Generic steps: open {item.name}’s app or website → Account / Settings → Membership or Billing → Cancel. Provider-specific codes and direct links are not configured; verify with the provider before dialing. LifeFlex can’t cancel on your behalf.</span></div>}
+      </article>) : <div className="lf-empty">No subscriptions yet. Add one to keep its next date in view.</div>}
+      <p className="lf-disclaimer">We don’t cancel anything automatically. Your review list can include payments, not just subscriptions. Statement upload is a local CSV demo; it does not connect to MoMo.</p>
+    </section>
+    <section className="lf-card lf-reminder-card"><div className="lf-icon-tile lf-icon-warm"><Bell size={18} /></div><div><p className="lf-eyebrow">IN-APP REMINDERS</p><h2>Gentle, not noisy.</h2><p>Turn reminders on for the commitments you want to check. Reminders are shown inside LifeFlex only; notification delivery isn’t connected in this demo.</p></div></section>
+  </div>;
 
-              <AreaChart
-                data={incomes}
-                index="month"
-                categories={['amount']}
-                colors={['#1D4ED8']}
-                referenceValue={averageMonth}
-                referenceLabel="Avg"
-                className="h-64 sm:h-72 w-full"
-              />
-            </div>
+  const renderContent = () => {
+    if (tab === 'Plan') return renderPlan();
+    if (tab === 'Goals') return renderGoals();
+    if (tab === 'Invest') return renderInvest();
+    if (tab === 'Subscriptions') return renderSubscriptions();
+    return renderHome();
+  };
 
-            {/* Right 5 Cols: Smart Log Income / Expense Event */}
-            <div className="lg:col-span-5 rounded-none bg-[#F0F4FA] p-7 sm:p-9 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <h2 className="font-display text-[22px] sm:text-[26px] font-bold tracking-[-0.02em] text-[#191C1F]">
-                    Log money in or out
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => setShowSmsParser((v) => !v)}
-                    className="bg-white px-3 py-1.5 text-[11.5px] font-bold text-[#1D4ED8] hover:bg-[#1D4ED8] hover:text-white transition-colors cursor-pointer"
-                  >
-                    {showSmsParser ? 'Close MoMo SMS' : 'MoMo SMS Parser'}
-                  </button>
-                </div>
+  return <div className="lf-app">
+    <header className="lf-header">
+      <a className="lf-brand" href="/dashboard" aria-label="LifeFlex dashboard"><b>LifeFlex</b></a>
+      <div className="lf-header-center"><span className={`lf-connection ${online ? 'is-online' : 'is-offline'}`}><span></span>{online ? 'Online' : 'Offline · saved on this device'}</span><span className="lf-local-label"><LockKeyhole size={13} /> Demo · no partner connected</span></div>
+      <div className="lf-header-actions">
+        <button className="lf-profile-menu" onClick={openJobSetup} aria-haspopup="dialog"><span className="lf-avatar"><Icon size={17} /></span><span>{data.jobTitle || profile.label}</span><BriefcaseBusiness size={15} /></button>
+        <button className="lf-menu-toggle" aria-label="Edit your work and costs" onClick={openJobSetup}><BriefcaseBusiness size={19} /></button>
+      </div>
+    </header>
+    <div className="lf-nav-wrap"><nav className="lf-desktop-nav" aria-label="Dashboard sections">{tabs.map(({ name, icon: TabIcon }) => <button key={name} onClick={() => switchTab(name)} className={tab === name ? 'active' : ''}><TabIcon size={17} />{name}</button>)}</nav></div>
+    <main className="lf-main">{renderContent()}
+      <section className="lf-bottom-support">
+        <div className="lf-support-mark"><Heart size={17} /></div><div><b>Built for real-life income.</b><span>Need a hand? Support is a local demo ticket; WhatsApp is not connected.</span>{data.supportTickets[0] && <span>Latest ticket {data.supportTickets[0].id} · {data.supportTickets[0].status}</span>}</div>{supportWhatsAppLink && <a className="lf-text-button" href={supportWhatsAppLink} target="_blank" rel="noreferrer">Continue in WhatsApp <ArrowRight size={15} /></a>}<button className="lf-text-button" onClick={() => setSupportOpen(true)}>Get support <ArrowRight size={15} /></button>
+      </section>
+      <section className="lf-later-card"><span className="lf-later-icon"><Sparkles size={16} /></span><div><p className="lf-eyebrow">ON OUR ROADMAP</p><b>Income reports & bank-embedded mode</b><span>Coming soon: self-declared, documented and verified report tiers shared with consent; bank mode keeps funds in the bank. No bank connection is active in this demo.</span></div><span className="lf-coming-tag">Coming soon</span></section>
+      <div className="lf-legal-row"><button onClick={() => setPrivacyOpen(true)}>Privacy notice</button><span>·</span><button onClick={() => setShowConsentLog(!showConsentLog)}>Consent log</button><span>·</span><span>LifeFlex demo · Ghana cedi</span></div>
+      {showConsentLog && <div className="lf-consent-log"><b>Consent activity on this device</b>{data.consentLog.length ? data.consentLog.map((entry, index) => <span key={`${entry.date}-${index}`}>{entry.action} · {entry.date}</span>) : <span>No consent actions recorded yet.</span>}</div>}
+    </main>
+    <nav className="lf-mobile-tabs" aria-label="Dashboard sections">{tabs.map(({ name, icon: TabIcon }) => <button key={name} onClick={() => switchTab(name)} className={tab === name ? 'active' : ''} aria-current={tab === name ? 'page' : undefined}><TabIcon size={19} /><span>{name}</span></button>)}</nav>
+    {notice && <div className="lf-toast" role="status"><CheckCircle2 size={17} />{notice}<button aria-label="Dismiss message" onClick={() => setNotice('')}><X size={15} /></button></div>}
 
-                {/* Log Mode Toggle: Income vs Expense */}
-                <div className="grid grid-cols-2 gap-2 mb-4">
-                  <button
-                    type="button"
-                    onClick={() => setLogMode('income')}
-                    className={`py-2 text-[13px] font-semibold cursor-pointer ${
-                      logMode === 'income'
-                        ? 'bg-[#191C1F] text-white'
-                        : 'bg-white text-[#5A6068]'
-                    }`}
-                  >
-                    + Log Income
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLogMode('expense')}
-                    className={`py-2 text-[13px] font-semibold cursor-pointer ${
-                      logMode === 'expense'
-                        ? 'bg-[#191C1F] text-white'
-                        : 'bg-white text-[#5A6068]'
-                    }`}
-                  >
-                    - Log Expense
-                  </button>
-                </div>
+    {jobSetupOpen && <div className="lf-modal-backdrop"><section className="lf-modal lf-job-modal" role="dialog" aria-modal="true" aria-labelledby="job-title">
+      <button className="lf-modal-close" aria-label="Close" onClick={() => setJobSetupOpen(false)}><X size={19} /></button>
+      <p className="lf-eyebrow">YOUR WORK, YOUR COSTS</p>
+      <h2 id="job-title">What work do you do?</h2>
+      <p className="lf-modal-intro">Describe your job in your own words. We’ll suggest common costs to do that work; you can edit, remove or add each one.</p>
+      <label className="lf-job-input">Job or work type<input autoFocus value={jobInput} onChange={(event) => setJobInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); analyzeJob(); } }} placeholder="e.g. Ride-hailing driver in Accra" /></label>
+      <button type="button" className="lf-button lf-button-secondary lf-full-button" onClick={analyzeJob}>Suggest work costs <Sparkles size={16} /></button>
+      <p className="lf-job-ai-note">Demo suggestions use local examples, not a live AI service. Your job description stays on this device.</p>
+      {suggestedCosts.length > 0 && <form onSubmit={acceptJobSetup} className="lf-job-review">
+        <div className="lf-section-heading"><div><p className="lf-eyebrow">REVIEW BEFORE SAVING</p><h2>Costs to do your job</h2></div><span className="lf-plan-tag">{profile.id === detectedProfile ? profile.label : PROFILES.find((item) => item.id === detectedProfile)?.label || 'Work profile'}</span></div>
+        {suggestedCosts.map((item) => <div className="lf-job-cost-row" key={item.id}>
+          <label className="lf-job-cost-check"><input type="checkbox" checked={item.selected} onChange={(event) => updateSuggestedCost(item.id, { selected: event.target.checked })} /><span>{item.name}</span></label>
+          <label className="lf-job-cost-name"><span className="lf-sr-only">Expense name</span><input value={item.name} onChange={(event) => updateSuggestedCost(item.id, { name: event.target.value })} /></label>
+          <label className="lf-job-cost-amount"><span>GH₵</span><input aria-label={`Amount for ${item.name}`} type="number" min="0" value={item.amount} onChange={(event) => updateSuggestedCost(item.id, { amount: Number(event.target.value) || 0 })} /></label>
+          <button type="button" className="lf-icon-button" aria-label={`Remove ${item.name}`} onClick={() => setSuggestedCosts((current) => current.filter((cost) => cost.id !== item.id))}><X size={15} /></button>
+        </div>)}
+        <div className="lf-job-manual">
+          <p className="lf-eyebrow">ADD AN EXPENSE YOURSELF</p>
+          <div className="lf-job-manual-fields"><label>Expense name<input value={manualCostName} onChange={(event) => setManualCostName(event.target.value)} placeholder="e.g. Parking" /></label><label>Amount (GH₵)<input type="number" min="0.01" value={manualCostAmount} onChange={(event) => setManualCostAmount(event.target.value)} placeholder="0" /></label><button type="button" className="lf-button lf-button-secondary" onClick={addManualJobCost}><Plus size={15} /> Add</button></div>
+        </div>
+        <div className="lf-profit-preview"><span>Selected work costs</span><strong>{money(suggestedCosts.filter((item) => item.selected).reduce((sum, item) => sum + (Number(item.amount) || 0), 0))}</strong></div>
+        {detectedProfile === 'student' && <div className="lf-student-tax"><Check size={16} /> Student preset · no tax reserve</div>}
+        <button className="lf-button lf-button-primary lf-full-button">Accept selected costs</button>
+      </form>}
+    </section></div>}
 
-                {/* C. MoMo SMS Parser Drawer */}
-                {showSmsParser && (
-                  <div className="mb-4 bg-white p-4 border-l-4 border-[#1D4ED8]">
-                    <div className="text-[12px] font-bold text-[#191C1F] mb-2">
-                      Simulate or paste MTN / Telecel / AT MoMo SMS:
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 mb-2.5">
-                      {MOMO_SAMPLE_ALERTS.map((sample) => (
-                        <button
-                          key={sample.network}
-                          type="button"
-                          onClick={() => {
-                            setSmsInput(sample.sms);
-                            handleParseSms(sample.sms);
-                          }}
-                          className="bg-[#F0F4FA] px-2.5 py-1 text-[11px] font-semibold text-[#0F2942] hover:bg-[#1D4ED8] hover:text-white cursor-pointer"
-                        >
-                          {sample.network}
-                        </button>
-                      ))}
-                    </div>
-                    <textarea
-                      rows={2}
-                      value={smsInput}
-                      onChange={(e) => {
-                        setSmsInput(e.target.value);
-                        handleParseSms(e.target.value);
-                      }}
-                      placeholder="Paste MoMo alert SMS here..."
-                      className="w-full rounded-none bg-[#F7F8FA] p-2.5 text-[12px] text-[#191C1F] focus:outline-none"
-                    />
-                    {detectedMomo && (
-                      <div className="mt-2 bg-[#ECFDF5] p-2.5 text-[12px] text-[#065F46] font-semibold">
-                        Payment detected! GH₵ {detectedMomo.amount.toLocaleString()} ({detectedMomo.network}) — Ready to allocate below.
-                      </div>
-                    )}
-                  </div>
-                )}
+    {paydayOpen && <div className="lf-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPaydayOpen(false); }}><section className="lf-modal" role="dialog" aria-modal="true" aria-labelledby="payday-title"><button className="lf-modal-close" aria-label="Close" onClick={() => setPaydayOpen(false)}><X size={19} /></button><p className="lf-eyebrow">A PAYDAY, HOWEVER IT ARRIVES</p><h2 id="payday-title">Let’s make a plan.</h2><p className="lf-modal-intro">Start with what came in, subtract work costs, then cover priorities in order.</p><form onSubmit={runPayday}>
+      <label>Payout received (GH₵)<input autoFocus type="number" min="0" value={paydayAmount} onChange={(event) => setPaydayAmount(event.target.value)} /></label>
+      {data.month !== 'Lean month' && driverCosts.length > 0 && <fieldset className="lf-driver-costs"><legend>Costs to do your job</legend>{driverCosts.map((item) => <label key={item.id}>{item.name}<input aria-label={`Cost for ${item.name}`} type="number" min="0" value={item.amount} onChange={(event) => updateDriverCost(item.id, event.target.value)} /></label>)}</fieldset>}
+      <div className="lf-profit-preview"><span>Profit after costs</span><strong>{money(netProfit)}</strong></div><div className="lf-modal-note"><ShieldCheck size={16} />This creates a plan only. No account is connected and nothing moves.</div><button className="lf-button lf-button-primary lf-full-button">Allocate this payday <ArrowRight size={16} /></button></form><button className="lf-modal-demo-link" onClick={loadLeanMonth}>Try the GH₵ 500 lean-month example instead</button></section></div>}
 
-                {/* Quick Presets (when logging income) */}
-                {logMode === 'income' && (
-                  <div className="flex flex-wrap gap-2 mb-4">
-                    {QUICK_PRESETS.map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => {
-                          setNewAmount(preset.amount);
-                          setNewSource(preset.source);
-                          setNewNote(preset.note);
-                        }}
-                        className="rounded-full bg-white px-3 py-1 text-[11.5px] font-medium text-[#191C1F] hover:bg-[#191C1F] hover:text-white transition-colors cursor-pointer"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
+    {payment && <div className="lf-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPayment(null); }}><section className="lf-modal" role="dialog" aria-modal="true" aria-labelledby="payment-title"><button className="lf-modal-close" aria-label="Close" onClick={() => setPayment(null)}><X size={19} /></button><p className="lf-eyebrow">SIMULATED PAYMENT · DEMO ONLY</p><h2 id="payment-title">Review before approving</h2><p className="lf-modal-intro">You are in control. No payment will be sent in this demo.</p><div className="lf-payment-breakdown"><div><span>To</span><b>{payment.name}</b></div><div><span>Amount</span><b>{money(payment.amount)}</b></div><div><span>LifeFlex fee</span><b>{money(payment.fee)} · No deposit fee</b></div><div className="lf-payment-total"><span>Total to approve</span><b>{money(payment.amount + payment.fee)}</b></div></div><label className="lf-confirm-check"><input type="checkbox" checked={checkedPayment} onChange={(event) => setCheckedPayment(event.target.checked)} /><span>I reviewed the amount and costs. I want to approve this simulated payment.</span></label><button className="lf-button lf-button-primary lf-full-button" disabled={!checkedPayment} onClick={confirmPayment}>Approve {money(payment.amount + payment.fee)} <ArrowRight size={16} /></button><p className="lf-modal-note"><ShieldCheck size={16} />No licensed partner is connected. This approval is simulated and recorded on this device.</p></section></div>}
 
-                <form onSubmit={handleLogEvent} className="flex flex-col gap-3.5">
-                  <div>
-                    <label className="text-[12px] font-semibold text-[#5A6068] block mb-1">
-                      Amount (GH₵)
-                    </label>
-                    <input
-                      ref={amountInputRef}
-                      type="number"
-                      value={newAmount}
-                      onChange={(e) => setNewAmount(e.target.value)}
-                      className="w-full rounded-none bg-white px-4 py-2.5 text-[#191C1F] font-display font-bold text-[20px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                      placeholder="1500"
-                      required
-                    />
-                  </div>
+    {newGoal && <div className="lf-modal-backdrop"><section className="lf-modal" role="dialog" aria-modal="true" aria-labelledby="goal-title"><button className="lf-modal-close" aria-label="Close" onClick={() => setNewGoal(false)}><X size={19} /></button><p className="lf-eyebrow">A GOAL OF YOUR OWN</p><h2 id="goal-title">What are you saving for?</h2><form onSubmit={createGoal}><label>Goal name<input autoFocus value={goalName} onChange={(event) => setGoalName(event.target.value)} placeholder="e.g. Car repairs" required /></label><label>Target amount (GH₵)<input type="number" min="1" value={goalTarget} onChange={(event) => setGoalTarget(event.target.value)} placeholder="0" required /></label><label className="lf-confirm-check"><input type="checkbox" checked={goalLocked} onChange={(event) => setGoalLocked(event.target.checked)} /><span>Lock this bucket (emergency release available)</span></label><button className="lf-button lf-button-primary lf-full-button">Create private goal <ArrowRight size={16} /></button></form><p className="lf-modal-note"><LockKeyhole size={15} />Your balance stays private on this device; a lock is a demo control, not a financial restriction.</p></section></div>}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-[12px] font-semibold text-[#5A6068] block mb-1">
-                        {logMode === 'income' ? 'Channel / Source' : 'Vendor / Category'}
-                      </label>
-                      <input
-                        type="text"
-                        value={newSource}
-                        onChange={(e) => setNewSource(e.target.value)}
-                        className="w-full rounded-none bg-white px-3.5 py-2 text-[13.5px] text-[#191C1F] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                        required
-                      />
-                    </div>
+    {newSubscription && <div className="lf-modal-backdrop"><section className="lf-modal" role="dialog" aria-modal="true" aria-labelledby="subscription-title"><button className="lf-modal-close" aria-label="Close" onClick={() => setNewSubscription(false)}><X size={19} /></button><p className="lf-eyebrow">MANUAL ONLY</p><h2 id="subscription-title">Add a recurring payment.</h2><p className="lf-modal-intro">LifeFlex won’t scan messages or connect to a provider. You can review or cancel this item later.</p><form onSubmit={addSubscription}><label>Service or recipient<input autoFocus value={subscriptionName} onChange={(event) => setSubscriptionName(event.target.value)} placeholder="e.g. Internet or Ama" required /></label><label>Payment amount (GH₵)<input type="number" min="0.01" step="0.01" value={subscriptionAmount} onChange={(event) => setSubscriptionAmount(event.target.value)} placeholder="0.00" required /></label><label>How often<select value={subscriptionCadence} onChange={(event) => setSubscriptionCadence(event.target.value)}><option>Daily</option><option>Weekly</option><option>Monthly</option></select></label><label>Next payment date<input type="date" value={subscriptionDate} onChange={(event) => setSubscriptionDate(event.target.value)} /></label><button className="lf-button lf-button-primary lf-full-button">Save for review <ArrowRight size={16} /></button></form></section></div>}
 
-                    {logMode === 'income' ? (
-                      <div>
-                        <label className="text-[12px] font-semibold text-[#5A6068] block mb-1">
-                          Tag Client
-                        </label>
-                        <select
-                          value={newClient}
-                          onChange={(e) => setNewClient(e.target.value)}
-                          className="w-full rounded-none bg-white px-3.5 py-2 text-[13.5px] text-[#191C1F] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                        >
-                          {clients.map((c) => (
-                            <option key={c.id} value={c.name}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ) : (
-                      <div>
-                        <label className="text-[12px] font-semibold text-[#5A6068] block mb-1">
-                          Date
-                        </label>
-                        <input
-                          type="text"
-                          value={newDate}
-                          onChange={(e) => setNewDate(e.target.value)}
-                          className="w-full rounded-none bg-white px-3.5 py-2 text-[13.5px] text-[#191C1F] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                        />
-                      </div>
-                    )}
-                  </div>
+    {paymentRecordOpen && <div className="lf-modal-backdrop"><section className="lf-modal" role="dialog" aria-modal="true" aria-labelledby="payment-record-title"><button className="lf-modal-close" aria-label="Close" onClick={() => setPaymentRecordOpen(false)}><X size={19} /></button><p className="lf-eyebrow">LOCAL DEMO RECORD</p><h2 id="payment-record-title">Add a past payment.</h2><p className="lf-modal-intro">Use the same recipient name for each payment you want checked. Nothing is imported automatically.</p><form onSubmit={addPaymentRecord}><label>Recipient or service<input autoFocus value={paymentPayee} onChange={(event) => setPaymentPayee(event.target.value)} placeholder="e.g. Kofi Mensah" required /></label><label>Amount paid (GH₵)<input type="number" min="0.01" step="0.01" value={paymentRecordAmount} onChange={(event) => setPaymentRecordAmount(event.target.value)} required /></label><label>Payment channel<select value={paymentRecordChannel} onChange={(event) => setPaymentRecordChannel(event.target.value)}><option>MTN MoMo</option><option>Telecel Cash</option><option>Bank transfer</option></select></label><label>Payment date<input type="date" value={paymentRecordDate} onChange={(event) => setPaymentRecordDate(event.target.value)} required /></label><button className="lf-button lf-button-primary lf-full-button">Save payment record</button></form></section></div>}
 
-                  {/* Transaction Note + Voice-to-Text Mic */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-[12px] font-semibold text-[#5A6068]">
-                        Transaction Note
-                      </label>
-                      <button
-                        type="button"
-                        onClick={handleVoiceInput}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-bold cursor-pointer ${
-                          isListening
-                            ? 'bg-red-600 text-white animate-pulse'
-                            : 'bg-white text-[#1D4ED8] hover:bg-[#1D4ED8] hover:text-white'
-                        }`}
-                      >
-                        <i className="hgi-stroke hgi-mic-01 text-xs"></i>
-                        <span>{isListening ? 'Listening...' : 'Voice Note'}</span>
-                      </button>
-                    </div>
-                    <input
-                      type="text"
-                      value={newNote}
-                      onChange={(e) => setNewNote(e.target.value)}
-                      placeholder={
-                        logMode === 'income'
-                          ? 'e.g. Client A - Website Design'
-                          : 'e.g. Bought data for research'
-                      }
-                      className="w-full rounded-none bg-white px-3.5 py-2 text-[13.5px] text-[#191C1F] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                    />
-                    {voiceFeedback && (
-                      <span className="text-[11px] text-[#0F2942] mt-1 block">
-                        {voiceFeedback}
-                      </span>
-                    )}
-                  </div>
+    {connectionOpen && <div className="lf-modal-backdrop"><section className="lf-modal" role="dialog" aria-modal="true" aria-labelledby="connection-title"><button className="lf-modal-close" aria-label="Close" onClick={() => setConnectionOpen(false)}><X size={19} /></button><p className="lf-eyebrow">ACCOUNT CONNECTIONS</p><h2 id="connection-title">Connections are coming soon.</h2><p className="lf-modal-intro">This demo does not connect to a bank, mobile-money account or telecom provider. No credentials or account data are requested.</p><div className="lf-connection-options"><div><Banknote size={19} /><span><b>Bank account</b><small>Coming soon · no live connection</small></span></div><div><Smartphone size={19} /><span><b>Mobile money</b><small>Coming soon · no live connection</small></span></div><div><Building2 size={19} /><span><b>Telecom account</b><small>Coming soon · no live connection</small></span></div></div><button className="lf-button lf-button-secondary lf-full-button" onClick={() => setConnectionOpen(false)}>Close</button></section></div>}
 
-                  {/* Business Expense Checkbox when logging Expense */}
-                  {logMode === 'expense' && (
-                    <label className="flex items-center gap-2.5 text-[13px] font-medium text-[#191C1F] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={isBusinessExpense}
-                        onChange={(e) => setIsBusinessExpense(e.target.checked)}
-                        className="h-4 w-4 accent-[#1D4ED8]"
-                      />
-                      <span>Mark as Business Expense (data, fuel, software)</span>
-                    </label>
-                  )}
+    {supportOpen && <div className="lf-modal-backdrop"><section className="lf-modal" role="dialog" aria-modal="true" aria-labelledby="support-title"><button className="lf-modal-close" aria-label="Close" onClick={() => setSupportOpen(false)}><X size={19} /></button><p className="lf-eyebrow">HERE TO HELP</p><h2 id="support-title">Create a support ticket.</h2><p className="lf-modal-intro">This demo stores a ticket on this device. A human reply is not connected.</p><form onSubmit={requestSupport}><label>Your message<textarea autoFocus value={supportMessage} onChange={(event) => setSupportMessage(event.target.value)} placeholder="How can we help?" rows="4" required /></label><button className="lf-button lf-button-primary lf-full-button">Create demo support ticket <ArrowRight size={16} /></button></form><p className="lf-support-contact">Email preview: <a href="mailto:support@lifeflex.app">support@lifeflex.app</a>{supportWhatsAppLink ? <> · <a href={supportWhatsAppLink} target="_blank" rel="noreferrer">Open WhatsApp support</a></> : ' · WhatsApp support is coming soon.'}</p>{data.supportTickets[0] && <div className="lf-ticket-preview"><b>Ticket {data.supportTickets[0].id} · {data.supportTickets[0].status}</b><span>{data.supportTickets[0].reply}</span></div>}</section></div>}
 
-                  <button
-                    type="submit"
-                    disabled={isCalculating}
-                    className="mt-1 w-full rounded-full bg-[#191C1F] text-white font-semibold py-3.5 text-[14px] transition-colors hover:bg-[#2E3338] flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    {isCalculating ? (
-                      <>
-                        <Loader size={18} color="#ffffff" speed="0.7s" />
-                        <span>Updating Plan...</span>
-                      </>
-                    ) : (
-                      <span>
-                        {logMode === 'income'
-                          ? 'Allocate Inflow & Save Note'
-                          : 'Log Expense'}
-                      </span>
-                    )}
-                  </button>
-                </form>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Section 3: Dual-Mode Allocation Engine (Flexible % vs Fixed Locked GH₵) */}
-        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 py-14 sm:py-18">
-          <div className="text-center max-w-[740px] mx-auto mb-10">
-            <h2 className="font-display text-[32px] sm:text-[44px] font-bold tracking-[-0.03em] leading-[1.08] text-[#191C1F]">
-              Where your GH₵ {parsedAmount.toLocaleString()} goes
-            </h2>
-            <p className="mt-3 text-[15px] sm:text-[17px] text-[#5A6068]">
-              Switch between <strong>Flexible Mode (%)</strong> for random MoMo inflows or <strong>Fixed Mode (GH₵)</strong> to lock rent &amp; bills until paid.
-            </p>
-
-            {/* Dual-Mode Toggle Switch */}
-            <div className="mt-6 inline-flex bg-[#F7F8FA] p-1 border border-neutral-200">
-              <button
-                type="button"
-                onClick={() => setAllocationMode('flexible')}
-                className={`px-5 py-2 text-[13px] font-semibold transition-colors cursor-pointer ${
-                  allocationMode === 'flexible'
-                    ? 'bg-[#191C1F] text-white'
-                    : 'text-[#5A6068] hover:text-[#191C1F]'
-                }`}
-              >
-                Flexible Mode (%)
-              </button>
-              <button
-                type="button"
-                onClick={() => setAllocationMode('fixed')}
-                className={`px-5 py-2 text-[13px] font-semibold transition-colors cursor-pointer ${
-                  allocationMode === 'fixed'
-                    ? 'bg-[#191C1F] text-white'
-                    : 'text-[#5A6068] hover:text-[#191C1F]'
-                }`}
-              >
-                Fixed Mode (Locked GH₵)
-              </button>
-            </div>
-
-            <div className="mt-5 flex items-center justify-center gap-3">
-              {allocationMode === 'flexible' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCommitmentsWeight(30);
-                    setEssentialsWeight(30);
-                    setSavingsWeight(25);
-                    setFlexibilityWeight(15);
-                  }}
-                  className="rounded-full bg-[#191C1F] px-6 py-2 text-[12.5px] font-semibold text-white hover:bg-[#2E3338] transition-colors cursor-pointer"
-                >
-                  Reset to Smart Split
-                </button>
-              )}
-              <Link
-                to="/commitments"
-                className="rounded-full border border-[#191C1F]/25 px-6 py-2 text-[12.5px] font-semibold text-[#191C1F] hover:bg-[#F7F8FA] transition-colors"
-              >
-                Manage Commitments
-              </Link>
-            </div>
-          </div>
-
-          <div className="max-w-[960px] mx-auto mb-8">
-            <CategoryBar
-              values={
-                allocationMode === 'flexible'
-                  ? [commitmentsWeight, essentialsWeight, savingsWeight, flexibilityWeight]
-                  : [
-                      Math.round((allocatedCommitments / Math.max(1, parsedAmount)) * 100),
-                      Math.round((allocatedEssentials / Math.max(1, parsedAmount)) * 100),
-                      Math.round((allocatedSavings / Math.max(1, parsedAmount)) * 100),
-                      Math.round((allocatedFlexibility / Math.max(1, parsedAmount)) * 100),
-                    ]
-              }
-              labels={['Commitments', 'Essentials', 'Dry Season & Cover', 'Safe to Spend']}
-              colors={['bg-[#0F2942]', 'bg-[#1D4ED8]', 'bg-[#60A5FA]', 'bg-[#059669]']}
-            />
-          </div>
-
-          {/* 4 Minimal Allocation Cards (Sharp Rectangles) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-            {/* 1. Commitments */}
-            <div className="rounded-none bg-[#F7F8FA] p-6 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between">
-                  <i className="hgi-stroke hgi-calendar-03 text-xl text-[#191C1F]"></i>
-                  {allocationMode === 'fixed' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFixedPaidStatus((s) => ({ ...s, commitments: !s.commitments }))
-                      }
-                      className={`px-2.5 py-0.5 text-[11px] font-bold cursor-pointer ${
-                        fixedPaidStatus.commitments
-                          ? 'bg-[#ECFDF5] text-[#059669]'
-                          : 'bg-[#191C1F] text-white'
-                      }`}
-                    >
-                      {fixedPaidStatus.commitments ? 'Paid' : 'Locked'}
-                    </button>
-                  )}
-                </div>
-                <h3 className="mt-4 font-display text-[19px] font-bold text-[#191C1F]">
-                  Rent &amp; Commitments
-                </h3>
-                <div className="mt-1 font-display text-[26px] font-bold text-[#191C1F] tabular-nums">
-                  GH₵ {allocatedCommitments.toLocaleString()}
-                </div>
-                <p className="mt-1 text-[13px] text-[#5A6068]">
-                  {allocationMode === 'flexible'
-                    ? `${commitmentsWeight}% reserved for rent & obligations.`
-                    : 'Fixed amount locked until bill is paid.'}
-                </p>
-              </div>
-
-              {allocationMode === 'flexible' ? (
-                <input
-                  type="range"
-                  min="10"
-                  max="60"
-                  value={commitmentsWeight}
-                  onChange={(e) => setCommitmentsWeight(parseInt(e.target.value, 10))}
-                  className="mt-5 w-full accent-[#191C1F] cursor-pointer"
-                />
-              ) : (
-                <input
-                  type="number"
-                  value={fixedAmounts.commitments}
-                  onChange={(e) =>
-                    setFixedAmounts((f) => ({
-                      ...f,
-                      commitments: Math.max(0, Number(e.target.value) || 0),
-                    }))
-                  }
-                  className="mt-5 w-full rounded-none bg-white px-3 py-2 text-[14px] font-bold tabular-nums"
-                />
-              )}
-            </div>
-
-            {/* 2. Essentials */}
-            <div className="rounded-none bg-[#F7F8FA] p-6 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between">
-                  <i className="hgi-stroke hgi-home-01 text-xl text-[#191C1F]"></i>
-                  {allocationMode === 'fixed' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFixedPaidStatus((s) => ({ ...s, essentials: !s.essentials }))
-                      }
-                      className={`px-2.5 py-0.5 text-[11px] font-bold cursor-pointer ${
-                        fixedPaidStatus.essentials
-                          ? 'bg-[#ECFDF5] text-[#059669]'
-                          : 'bg-[#191C1F] text-white'
-                      }`}
-                    >
-                      {fixedPaidStatus.essentials ? 'Paid' : 'Locked'}
-                    </button>
-                  )}
-                </div>
-                <h3 className="mt-4 font-display text-[19px] font-bold text-[#191C1F]">
-                  Food &amp; Transport
-                </h3>
-                <div className="mt-1 font-display text-[26px] font-bold text-[#191C1F] tabular-nums">
-                  GH₵ {allocatedEssentials.toLocaleString()}
-                </div>
-                <p className="mt-1 text-[13px] text-[#5A6068]">
-                  {allocationMode === 'flexible'
-                    ? `${essentialsWeight}% for daily food, trotro/fuel & data.`
-                    : 'Fixed living allowance locked.'}
-                </p>
-              </div>
-
-              {allocationMode === 'flexible' ? (
-                <input
-                  type="range"
-                  min="10"
-                  max="60"
-                  value={essentialsWeight}
-                  onChange={(e) => setEssentialsWeight(parseInt(e.target.value, 10))}
-                  className="mt-5 w-full accent-[#191C1F] cursor-pointer"
-                />
-              ) : (
-                <input
-                  type="number"
-                  value={fixedAmounts.essentials}
-                  onChange={(e) =>
-                    setFixedAmounts((f) => ({
-                      ...f,
-                      essentials: Math.max(0, Number(e.target.value) || 0),
-                    }))
-                  }
-                  className="mt-5 w-full rounded-none bg-white px-3 py-2 text-[14px] font-bold tabular-nums"
-                />
-              )}
-            </div>
-
-            {/* 3. Dry Season & Old Mutual Cover */}
-            <div className="rounded-none bg-[#F0F4FA] p-6 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between">
-                  <i className="hgi-stroke hgi-shield-01 text-xl text-[#1D4ED8]"></i>
-                  {allocationMode === 'fixed' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFixedPaidStatus((s) => ({ ...s, savings: !s.savings }))
-                      }
-                      className={`px-2.5 py-0.5 text-[11px] font-bold cursor-pointer ${
-                        fixedPaidStatus.savings
-                          ? 'bg-[#ECFDF5] text-[#059669]'
-                          : 'bg-[#1D4ED8] text-white'
-                      }`}
-                    >
-                      {fixedPaidStatus.savings ? 'Saved' : 'Locked'}
-                    </button>
-                  )}
-                </div>
-                <h3 className="mt-4 font-display text-[19px] font-bold text-[#0F2942]">
-                  Dry Season &amp; Cover
-                </h3>
-                <div className="mt-1 font-display text-[26px] font-bold text-[#1D4ED8] tabular-nums">
-                  GH₵ {allocatedSavings.toLocaleString()}
-                </div>
-                <p className="mt-1 text-[13px] text-[#3B5570]">
-                  {allocationMode === 'flexible'
-                    ? `${savingsWeight}% into Dry Season vault + Old Mutual cover.`
-                    : 'Fixed savings & micro-cover transfer.'}
-                </p>
-              </div>
-
-              {allocationMode === 'flexible' ? (
-                <input
-                  type="range"
-                  min="5"
-                  max="50"
-                  value={savingsWeight}
-                  onChange={(e) => setSavingsWeight(parseInt(e.target.value, 10))}
-                  className="mt-5 w-full accent-[#1D4ED8] cursor-pointer"
-                />
-              ) : (
-                <input
-                  type="number"
-                  value={fixedAmounts.savings}
-                  onChange={(e) =>
-                    setFixedAmounts((f) => ({
-                      ...f,
-                      savings: Math.max(0, Number(e.target.value) || 0),
-                    }))
-                  }
-                  className="mt-5 w-full rounded-none bg-white px-3 py-2 text-[14px] font-bold tabular-nums"
-                />
-              )}
-            </div>
-
-            {/* 4. Safe-to-Spend / Flexibility */}
-            <div className="rounded-none bg-[#ECFDF5] p-6 flex flex-col justify-between">
-              <div>
-                <i className="hgi-stroke hgi-sparkles text-xl text-[#059669]"></i>
-                <h3 className="mt-4 font-display text-[19px] font-bold text-[#065F46]">
-                  Discretionary Room
-                </h3>
-                <div className="mt-1 font-display text-[26px] font-bold text-[#059669] tabular-nums">
-                  GH₵ {allocatedFlexibility.toLocaleString()}
-                </div>
-                <p className="mt-1 text-[13px] text-[#065F46]/80">
-                  {allocationMode === 'flexible'
-                    ? `${flexibilityWeight}% guilt-free spending room.`
-                    : 'Remaining balance after all fixed locks.'}
-                </p>
-              </div>
-              {allocationMode === 'flexible' ? (
-                <input
-                  type="range"
-                  min="5"
-                  max="40"
-                  value={flexibilityWeight}
-                  onChange={(e) => setFlexibilityWeight(parseInt(e.target.value, 10))}
-                  className="mt-5 w-full accent-[#059669] cursor-pointer"
-                />
-              ) : (
-                <div className="mt-5 text-[12px] font-semibold text-[#059669]">
-                  Auto-calculated remainder
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* Section 4: Freelancer Hub (Clients, Local Goals, Notes & Tax Bucket) */}
-        <FreelancerHub
-          clients={clients}
-          onAddClient={handleAddClient}
-          goals={goals}
-          onFundGoal={handleFundGoal}
-          onAddGoal={handleAddGoal}
-          transactions={transactions}
-          taxRate={taxRate}
-          onChangeTaxRate={setTaxRate}
-          businessExpensesTotal={businessExpensesTotal}
-          taxReserveTotal={taxReserveTotal}
-        />
-
-        {/* Section 5: Top-Ruled Editorial Commitments Preview */}
-        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 pb-16">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
-            <div>
-              <h2 className="font-display text-[28px] sm:text-[36px] font-bold tracking-[-0.03em] text-[#191C1F]">
-                Priority obligations queue
-              </h2>
-              <p className="text-[15px] text-[#5A6068] mt-1">
-                Commitments ordered strictly by nearest due date.
-              </p>
-            </div>
-            <Link
-              to="/commitments"
-              className="inline-flex items-center gap-2 text-[14px] font-semibold text-[#1D4ED8] hover:underline"
-            >
-              <span>View full obligations ledger</span>
-              <i className="hgi-stroke hgi-arrow-right-01 text-base leading-none"></i>
-            </Link>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
-            {commitments.map((c) => (
-              <div key={c.id} className="border-t border-neutral-300 pt-5">
-                <div className="flex items-center justify-between text-[12px] font-semibold text-[#5A6068]">
-                  <span>{c.dueDate}</span>
-                  <span
-                    className={
-                      c.status === 'Covered' ? 'text-[#1D4ED8]' : 'text-[#5A6068]'
-                    }
-                  >
-                    {c.status}
-                  </span>
-                </div>
-                <h3 className="mt-3 font-display text-[20px] font-bold text-[#191C1F]">
-                  {c.name}
-                </h3>
-                <div className="mt-2 font-sans text-[15px] font-semibold text-[#191C1F] tabular-nums">
-                  GH₵ {c.amount.toLocaleString()}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Section 6: Asymmetric Editorial Photo Split */}
-        <section className="mx-auto w-full max-w-[1360px] px-6 sm:px-10 lg:px-16 pb-20">
-          <div className="rounded-none bg-[#F7F8FA] p-8 sm:p-12 lg:p-14 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-            <div className="lg:col-span-6">
-              <h2 className="mt-3 font-display text-[32px] sm:text-[42px] font-bold leading-[1.06] tracking-[-0.03em] text-[#191C1F]">
-                Built for creatives, traders, and independent earners.
-              </h2>
-              <p className="mt-4 font-sans text-[15px] sm:text-[16px] leading-[1.6] text-[#5A6068] max-w-[480px]">
-                When your earnings fluctuate week to week, your protection should flex with you. Explore how Old Mutual micro-cover pairs with your allocation engine.
-              </p>
-              <div className="mt-7">
-                <Link
-                  to="/protection"
-                  className="inline-flex items-center gap-2 rounded-full bg-[#191C1F] px-7 py-3 font-sans text-[14px] font-semibold text-white hover:bg-[#2E3338] transition-colors"
-                >
-                  <span>Explore Everyday Protection</span>
-                  <i className="hgi-stroke hgi-arrow-right-01 text-base leading-none"></i>
-                </Link>
-              </div>
-            </div>
-
-            <div className="lg:col-span-6">
-              <div className="overflow-hidden rounded-none aspect-[16/10] w-full bg-white">
-                <img
-                  src={creativeBgImg}
-                  alt="Creative studio workspace"
-                  className="h-full w-full object-cover object-center"
-                />
-              </div>
-            </div>
-          </div>
-        </section>
-      </main>
-
-      <Footer />
-    </div>
-  );
+    {privacyOpen && <div className="lf-modal-backdrop"><section className="lf-modal lf-privacy-modal" role="dialog" aria-modal="true" aria-labelledby="privacy-title"><button className="lf-modal-close" aria-label="Close" onClick={() => setPrivacyOpen(false)}><X size={19} /></button><p className="lf-eyebrow">YOUR DATA, YOUR CHOICE</p><h2 id="privacy-title">Privacy notice</h2><p className="lf-modal-intro">This is a local demo. Your plan, goals, subscriptions and activity are saved in this browser on this device.</p><ul><li>No bank or mobile-money account is connected.</li><li>LifeFlex does not read SMS, monitor expenses, or contact providers.</li><li>Payments and investing are simulated; no money moves.</li><li>Clearing this browser’s site data removes your saved demo information.</li></ul><div className="lf-consent-state"><span>{data.consent ? 'You acknowledged this notice.' : 'You have not acknowledged this notice.'}</span><button className="lf-button lf-button-secondary" onClick={setConsent}>{data.consent ? 'Withdraw acknowledgement' : 'Acknowledge notice'}</button></div><button className="lf-legal-inline" onClick={() => { setPrivacyOpen(false); setShowConsentLog(true); }}>View consent log <ArrowRight size={14} /></button></section></div>}
+  </div>;
 }
