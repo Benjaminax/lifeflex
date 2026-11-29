@@ -314,6 +314,7 @@ const INITIAL = {
     { id: 'rent', name: 'Rent', type: 'Essential', target: 800, allocated: 0, priority: 3, due: 'Nov 30' },
   ],
   carryForward: 900,
+  allocationMode: 'essentials-first',
   taxRate: 5,
   savingsRate: 10,
   investingRate: 5,
@@ -431,6 +432,8 @@ export default function DashboardPage() {
     : '';
   const appliedWorkCosts = Number(workCosts) || 0;
   const netProfit = Math.max(0, (Number(paydayAmount) || 0) - appliedWorkCosts);
+  const essentialGap = Math.max(0, Number(data.carryForward) || 0);
+  const investingPaused = essentialGap > 0;
   const availableToday = Math.max(0, Number(data.lastSplit?.safeToSpend) || 0);
   const daysToPayday = daysUntil(data.nextPaydayDate);
   const safePerDay = Math.floor(availableToday / Math.max(1, daysToPayday));
@@ -536,7 +539,10 @@ export default function DashboardPage() {
     event.preventDefault();
     const wasLeanMonth = data.month === 'Lean month';
     const profit = netProfit;
+    const saveFirst = data.allocationMode === 'save-first';
     let remaining = profit;
+    let savings = saveFirst ? Math.min(remaining, Math.round(profit * (data.savingsRate / 100))) : 0;
+    remaining -= savings;
     const priorities = [...data.categories].sort((a, b) => a.priority - b.priority);
     const allocatedById = {};
     let gaps = 0;
@@ -549,8 +555,10 @@ export default function DashboardPage() {
     });
     const tax = gaps > 0 || profile.id === 'student' ? 0 : Math.min(remaining, Math.round(profit * (data.taxRate / 100)));
     remaining -= tax;
-    const savings = gaps ? 0 : Math.min(remaining, Math.round(profit * (data.savingsRate / 100)));
-    remaining -= savings;
+    if (!saveFirst) {
+      savings = gaps ? 0 : Math.min(remaining, Math.round(profit * (data.savingsRate / 100)));
+      remaining -= savings;
+    }
     const investing = gaps ? 0 : Math.min(remaining, Math.round(profit * (data.investingRate / 100)));
     remaining -= investing;
     const split = {
@@ -559,6 +567,7 @@ export default function DashboardPage() {
       investing,
       safeToSpend: gaps ? 0 : Math.max(0, remaining),
       startingSafeToSpend: gaps ? 0 : Math.max(0, remaining),
+      allocationMode: saveFirst ? 'save-first' : 'essentials-first',
     };
     setData((current) => ({
       ...current,
@@ -568,7 +577,7 @@ export default function DashboardPage() {
       workCostItems: driverCosts,
       categories: current.categories.map((item) => ({ ...item, allocated: allocatedById[item.id] ?? item.allocated ?? 0 })),
       carryForward: gaps,
-      savingsPaused: gaps > 0,
+      savingsPaused: gaps > 0 && !saveFirst,
       lastSplit: split,
     }));
     if (wasLeanMonth) {
@@ -579,19 +588,21 @@ export default function DashboardPage() {
     pushTransaction({ label: `${profile.label} payout`, amount: Number(paydayAmount) || 0, detail: `${money(Number(paydayAmount) || 0)} payout · ${money(appliedWorkCosts)} work costs · ${money(profit)} profit`, status: 'Recorded' });
     setPaydayOpen(false);
     const approvalAmount = savings + investing;
-    if (!gaps && approvalAmount >= 5) {
+    if (approvalAmount >= 5 && (!gaps || saveFirst)) {
       openPayment({
         id: `split-${Date.now()}`,
         name: 'Savings and investment allocation · simulated',
         amount: approvalAmount,
         kind: 'Savings and investment allocation',
       });
-      setNotice('Split calculated. Review the simulated savings and investment approval.');
-    } else {
-      setNotice(gaps
-        ? `Plan updated. ${money(gaps)} in essentials carries forward; saving and investing are paused.`
-        : `Payday planned: ${money(profit)} allocated by priority.`);
     }
+    setNotice(gaps
+      ? saveFirst
+        ? `Save-first planned ${money(savings)} for savings before essentials. ${money(gaps)} in essentials carries forward; investing is paused.`
+        : `Plan updated. ${money(gaps)} in essentials carries forward; saving and investing are paused.`
+      : approvalAmount >= 5
+        ? 'Split calculated. Review the simulated savings and investment approval.'
+        : `Payday planned: ${money(profit)} allocated by priority.`);
   };
 
   const moveCategory = (id, direction) => {
@@ -858,6 +869,10 @@ export default function DashboardPage() {
 
   const startInvestmentApproval = () => {
     const amount = Number(investmentAmount);
+    if (investingPaused) {
+      setNotice('Investing is paused while essential costs remain uncovered.');
+      return;
+    }
     if (!Number.isFinite(amount) || amount < 5) {
       setNotice('Enter at least GH₵ 5 to continue.');
       return;
@@ -1017,7 +1032,7 @@ export default function DashboardPage() {
         </form>}
       </article>
       <article className="lf-card lf-income-card">
-        <div className="lf-card-label"><span>Latest payday</span><span className="lf-soft-pill lf-status-pill"><span /> {data.savingsPaused ? 'Lean month' : 'On track'}</span></div>
+        <div className="lf-card-label"><span>Latest payday</span><span className="lf-soft-pill lf-status-pill"><span /> {essentialGap > 0 ? 'Lean month' : 'On track'}</span></div>
         <strong className="lf-hero-number">{money(Math.max(0, data.paydayAmount - data.workCosts))}</strong>
         <p>Profit after work costs</p>
         <div className="lf-income-row"><span>Payout {money(data.paydayAmount)}</span><ArrowRight size={14} /><span>Work costs {money(data.workCosts)}</span></div>
@@ -1060,7 +1075,7 @@ export default function DashboardPage() {
         </div>)}
       </div>
       {data.carryForward > 0 && <div className="lf-carry-note"><ArrowDownLeft size={17} /><div><b>{money(data.carryForward)} carries forward</b><span>Uncovered essentials stay visible for your next payday.</span></div><button onClick={() => switchTab('Plan')}>Review</button></div>}
-      {data.savingsPaused && <div className="lf-pause-note"><LockKeyhole size={16} /><span>Savings and investing are paused this lean month to protect essentials.</span></div>}
+      {essentialGap > 0 && <div className="lf-pause-note"><LockKeyhole size={16} /><span>{data.savingsPaused ? 'Savings and investing are paused this lean month to protect essentials.' : `Save-first planned ${money(data.lastSplit?.savings)} for savings before essentials. Investing is paused while this gap remains.`}</span></div>}
     </section>
 
     <section className="lf-card lf-split-summary">
@@ -1097,8 +1112,20 @@ export default function DashboardPage() {
       <button className="lf-button lf-button-primary" onClick={openPaydayForm}><Plus size={17} /> I got paid</button>
     </section>
     <section className="lf-card">
-      <div className="lf-section-heading"><div><p className="lf-eyebrow">ALLOCATION ORDER</p><h2>Protect the important things first</h2></div><span className="lf-plan-tag">Priority-based</span></div>
-      <p className="lf-card-description">Move items up or down to decide how each payout is allocated. Only confirmed payments leave your account.</p>
+      <div className="lf-section-heading"><div><p className="lf-eyebrow">ALLOCATION ORDER</p><h2>Choose what comes first</h2></div><span className="lf-plan-tag">{data.allocationMode === 'save-first' ? 'Savings first' : 'Essentials first'}</span></div>
+      <p className="lf-card-description">Choose your payday strategy, then rank essentials and debts. Only confirmed payments leave your account.</p>
+      <fieldset className="lf-allocation-mode">
+        <legend>Allocate each payday</legend>
+        <label className={data.allocationMode === 'essentials-first' ? 'is-selected' : ''}>
+          <input type="radio" name="allocationMode" value="essentials-first" checked={data.allocationMode === 'essentials-first'} onChange={(event) => updateData({ allocationMode: event.target.value })} />
+          <span><b>Essentials first</b><small>Cover ranked essentials and debts first. Savings pauses if anything is still uncovered.</small></span>
+        </label>
+        <label className={data.allocationMode === 'save-first' ? 'is-selected' : ''}>
+          <input type="radio" name="allocationMode" value="save-first" checked={data.allocationMode === 'save-first'} onChange={(event) => updateData({ allocationMode: event.target.value })} />
+          <span><b>Save first</b><small>Reserve your savings rate from profit before bills. Essentials may be left uncovered in a short month.</small></span>
+        </label>
+      </fieldset>
+      <p className="lf-allocation-mode-note">This choice applies the next time you calculate a payday; it won’t change a split already recorded.</p>
       <div className="lf-plan-items">{[...data.categories].sort((a, b) => a.priority - b.priority).map((item, index) => <div className="lf-plan-item" key={item.id}>
         <div className="lf-plan-item-main"><div className="lf-priority-controls"><button aria-label={`Move ${item.name} up`} disabled={index === 0} onClick={() => moveCategory(item.id, -1)}><ArrowUp size={15} /></button><strong>{item.priority}</strong><button aria-label={`Move ${item.name} down`} disabled={index === data.categories.length - 1} onClick={() => moveCategory(item.id, 1)}><ArrowDown size={15} /></button></div><div className="lf-plan-item-info"><b>{item.name}</b><span>{item.type}{item.interestRate ? ` · ${item.interestRate}% interest` : ''} · {getCoverageStatus(item)} · Due {item.dueDate || item.due}</span><label className="lf-due-date-edit">Update due date<input type="date" value={item.dueDate || ''} onChange={(event) => updateCategory(item.id, { dueDate: event.target.value, due: event.target.value || 'Set a date' })} /></label></div></div>
         <div className="lf-plan-item-edit"><label className="lf-sr-only" htmlFor={`target-${item.id}`}>Monthly target for {item.name}</label><span>GH₵</span><input id={`target-${item.id}`} type="number" min="0" value={item.target} onChange={(event) => updateCategory(item.id, { target: Math.max(0, Number(event.target.value) || 0) })} /></div>
@@ -1110,7 +1137,7 @@ export default function DashboardPage() {
     </section>
     <section className="lf-card lf-tax-card"><div className="lf-icon-tile"><FileText size={18} /></div><div className="lf-tax-content"><p className="lf-eyebrow">INCOME BUFFER</p><h2>Tax reserve</h2><p>Set aside a portion of your payout as a reminder—not tax advice. Adjust to fit your situation.</p>{profile.id === 'student' ? <div className="lf-student-tax"><Check size={16} /> Student profile · no tax reserve</div> : <label className="lf-tax-slider">Reserve rate <strong>{data.taxRate}%</strong><input type="range" min="0" max="25" step="1" value={data.taxRate} onChange={(event) => updateData({ taxRate: Number(event.target.value) })} /><span>{money(taxReserve)} from this payout</span></label>}</div></section>
     <section className="lf-card lf-split-rules">
-      <div><p className="lf-eyebrow">SPLIT RULES</p><h2>Choose your starting percentages</h2><p>Applied after essentials and tax. If needs are still uncovered, both are paused for this payday.</p></div>
+      <div><p className="lf-eyebrow">SPLIT RULES</p><h2>Choose your starting percentages</h2><p>{data.allocationMode === 'save-first' ? 'Savings is reserved from profit before essentials. Tax follows covered needs; investing pauses if essentials remain uncovered.' : 'Essentials and tax come first. Savings and investing pause if essentials remain uncovered.'}</p></div>
       <label>Savings <strong>{data.savingsRate}%</strong><input type="range" min="0" max="50" step="1" value={data.savingsRate} onChange={(event) => updateData({ savingsRate: Number(event.target.value) })} /><span>{money(Math.round(netProfit * (data.savingsRate / 100)))} planned</span></label>
       <label>Investing <strong>{data.investingRate}%</strong><input type="range" min="0" max="50" step="1" value={data.investingRate} onChange={(event) => updateData({ investingRate: Number(event.target.value) })} /><span>{money(Math.round(netProfit * (data.investingRate / 100)))} planned</span></label>
     </section>
@@ -1133,7 +1160,7 @@ export default function DashboardPage() {
     <section className="lf-invest-card">
       <div className="lf-invest-icon"><TrendingUp size={20} /></div><div className="lf-invest-copy"><p className="lf-eyebrow">INVESTMENT OPTIONS</p><h2>Explore investing</h2><p>Compare Ghana Treasury Bills and local stocks in a simulated Black Star partner experience.</p><span className="lf-simulated-label"><ShieldCheck size={14} /> Simulated · No money is invested</span></div><button className="lf-button lf-button-secondary" onClick={() => switchTab('Invest')}>Open investment page <ArrowRight size={15} /></button>
     </section>
-    {data.savingsPaused && <div className="lf-pause-note lf-pause-large"><LockKeyhole size={16} /><span>Investing is paused while this month’s essentials have a carry-forward gap. Your plan comes first.</span></div>}
+    {investingPaused && <div className="lf-pause-note lf-pause-large"><LockKeyhole size={16} /><span>Investing is paused while this month’s essentials have a carry-forward gap.</span></div>}
   </div>;
 
   const renderInvest = () => <div className="lf-layout lf-page-layout">
@@ -1170,8 +1197,8 @@ export default function DashboardPage() {
       <div className="lf-section-heading"><div><p className="lf-eyebrow">YOUR CHOICE, YOUR APPROVAL</p><h2>Set a small demo amount</h2></div><span className="lf-simulated-label"><ShieldCheck size={14} /> Simulated</span></div>
       <p className="lf-card-description">Start from GH₵ 5. LifeFlex fee: GH₵ 0. No money moves in this demo.</p>
       <label className="lf-investment-amount">Amount to review (GH₵)<input type="number" min="5" step="1" value={investmentAmount} onChange={(event) => setInvestmentAmount(event.target.value)} /></label>
-      {data.savingsPaused && <p className="lf-investment-paused"><LockKeyhole size={15} /> Investing is paused until this month’s essentials are covered.</p>}
-      <button className="lf-button lf-button-primary" disabled={data.savingsPaused || Number(investmentAmount) < 5} onClick={startInvestmentApproval}>Review and approve <ArrowRight size={16} /></button>
+      {investingPaused && <p className="lf-investment-paused"><LockKeyhole size={15} /> Investing is paused until this month’s essentials are covered.</p>}
+      <button className="lf-button lf-button-primary" disabled={investingPaused || Number(investmentAmount) < 5} onClick={startInvestmentApproval}>Review and approve <ArrowRight size={16} /></button>
     </section>
     <section className="lf-card lf-investment-partner">
       <div className="lf-investment-partner-logo">BS</div><div><p className="lf-eyebrow">POTENTIAL PARTNER</p><h2>Black Star</h2><p>This is a product mockup only. A real investment account, provider licence checks and payment integration are still required.</p></div><span className="lf-coming-tag">Coming soon</span>
